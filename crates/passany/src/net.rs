@@ -1294,43 +1294,64 @@ async fn send_tree(
 
 /// Paces file data by delay, LEDBAT style. Priority alone only orders our
 /// own send queue; a full Wi-Fi or router queue still holds mouse packets
-/// back. So watch the RTT: when it climbs above the quietest value seen, the
-/// transfer is building a queue and backs off; when it doesn't, speed up.
+/// back. So watch the RTT: when it climbs well above the quiet value, the
+/// transfer is building a queue and backs off; otherwise it speeds up.
 struct Pacer {
     conn: passany_core::Connection,
-    base: Duration,
+    /// Lowest RTT in the current and previous few-second window. Windows
+    /// roll over so one lucky sample on a jittery Wi-Fi link doesn't pin
+    /// the target forever.
+    floor: (Duration, Duration),
+    window: Instant,
     rate: f64,
     debt: Duration,
     checked: Instant,
+    logged: Instant,
 }
 
 impl Pacer {
-    const MIN_RATE: f64 = 256.0 * 1024.0;
+    const MIN_RATE: f64 = 3.0 * 1024.0 * 1024.0;
     const MAX_RATE: f64 = 1024.0 * 1024.0 * 1024.0;
-    /// Queueing delay we accept on top of the base RTT.
-    const TARGET: Duration = Duration::from_millis(3);
 
     fn new(conn: passany_core::Connection) -> Self {
-        let base = conn.rtt();
+        let rtt = conn.rtt();
         Pacer {
             conn,
-            base,
-            rate: 4.0 * 1024.0 * 1024.0,
+            floor: (rtt, rtt),
+            window: Instant::now(),
+            rate: 8.0 * 1024.0 * 1024.0,
             debt: Duration::ZERO,
             checked: Instant::now(),
+            logged: Instant::now(),
         }
     }
 
     async fn sent(&mut self, bytes: u64) {
-        if self.checked.elapsed() >= Duration::from_millis(40) {
+        if self.checked.elapsed() >= Duration::from_millis(50) {
             self.checked = Instant::now();
             let rtt = self.conn.rtt();
-            self.base = self.base.min(rtt);
-            self.rate = if rtt > self.base + Self::TARGET {
-                (self.rate * 0.75).max(Self::MIN_RATE)
+            if self.window.elapsed() >= Duration::from_secs(4) {
+                self.window = Instant::now();
+                self.floor = (rtt, self.floor.0);
+            }
+            self.floor.0 = self.floor.0.min(rtt);
+            let base = self.floor.0.min(self.floor.1);
+            // Allow a few ms of queue, more on links that are slow anyway.
+            let target = base + Duration::from_millis(4).max(base / 2);
+            self.rate = if rtt > target {
+                (self.rate * 0.8).max(Self::MIN_RATE)
             } else {
-                (self.rate * 1.12).min(Self::MAX_RATE)
+                (self.rate * 1.1).min(Self::MAX_RATE)
             };
+            if probe::enabled() && self.logged.elapsed() >= Duration::from_secs(2) {
+                self.logged = Instant::now();
+                eprintln!(
+                    "pace: rtt {:.1} base {:.1} ms, {:.1} MB/s",
+                    rtt.as_secs_f64() * 1e3,
+                    base.as_secs_f64() * 1e3,
+                    self.rate / 1048576.0
+                );
+            }
         }
         self.debt += Duration::from_secs_f64(bytes as f64 / self.rate);
         // Timers are millisecond-grained; sleep in a few-ms steps.
