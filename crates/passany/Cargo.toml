@@ -1,0 +1,40 @@
+# PassAny - https://github.com/Dyaln2012516/passany
+# Copyright 2026 猛码 (mengma)
+# Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "passany"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Low-memory cross-platform software KVM"
+
+[[bin]]
+name = "passany"
+path = "src/main.rs"
+
+[dependencies]
+passany-core = { path = "../core" }
+tokio = { workspace = true, features = ["fs", "net"] }
+# Software renderer only (no Skia, wgpu, or Metal). macOS still maps in AppKit
+# via winit, which is why its resident size is higher than Linux or Windows.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "system-tray", "unstable-winit-030"] }
+getrandom = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+passany-linux = { path = "../../platforms/linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+passany-macos = { path = "../../platforms/macos" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+passany-windows = { path = "../../platforms/windows" }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"

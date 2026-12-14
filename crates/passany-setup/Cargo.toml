@@ -1,0 +1,27 @@
+# PassAny - https://github.com/Dyaln2012516/passany
+# Copyright 2026 猛码 (mengma)
+# Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "passany-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "PassAny installer and uninstaller for Windows"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+miniz_oxide = "0.8"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Globalization"] }
+
+[build-dependencies]
+slint-build = "1.19"
+miniz_oxide = "0.8"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"

@@ -1,0 +1,8 @@
+# PassAny - https://github.com/Dyaln2012516/passany
+# Copyright 2026 猛码 (mengma)
+# Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
+# SPDX-License-Identifier: Apache-2.0
+
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

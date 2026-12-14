@@ -1,0 +1,310 @@
+// PassAny - https://github.com/Dyaln2012516/passany
+// Copyright 2026 猛码 (mengma)
+// Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
+// SPDX-License-Identifier: Apache-2.0
+
+import { LineEdit } from "std-widgets.slint";
+
+// Black-and-white installer: 640x396 (golden ratio), frameless.
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 34px;
+    min-width: 96px;
+    border-radius: 4px;
+    border-width: primary ? 0px : 1px;
+    border-color: #d4d4d4;
+    background: !enabled ? #e5e5e5 : primary ? (ta.has-hover ? #262626 : #0a0a0a) : (ta.has-hover ? #f5f5f5 : #ffffff);
+    Text {
+        text: root.text;
+        color: !enabled ? #a3a3a3 : primary ? #ffffff : #171717;
+        font-size: 13px;
+        font-weight: primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Check inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked;
+    height: 28px;
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: #0a0a0a;
+            background: root.checked ? #0a0a0a : #ffffff;
+            Path {
+                visible: root.checked;
+                width: 10px;
+                height: 8px;
+                commands: "M 1 4 L 4 7 L 9 1";
+                stroke: #ffffff;
+                stroke-width: 1.8px;
+                fill: transparent;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: #171717;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+}
+
+export component Setup inherits Window {
+    title: "PassAny Setup";
+    icon: @image-url("../../passany/assets/icon.png");
+    no-frame: true;
+    width: 640px;
+    height: 396px;
+    background: #ffffff;
+
+    in property <bool> zh: true;
+    in property <string> version;
+    // 0 welcome, 1 location, 2 options, 3 installing, 4 done; 10 uninstall, 11 removing, 12 removed.
+    in-out property <int> page: 0;
+    in-out property <string> install-dir;
+    in-out property <bool> autostart: true;
+    in-out property <bool> desktop: true;
+    in-out property <bool> launch: true;
+    in property <float> progress: 0;
+    in property <string> status;
+    in property <string> error;
+
+    callback browse();
+    callback install();
+    callback uninstall();
+    callback finish();
+    callback cancel();
+    callback drag();
+
+    pure function t(a: string, b: string) -> string {
+        return root.zh ? a : b;
+    }
+
+    property <[string]> steps: root.page >= 10
+        ? [t("确认", "Confirm"), t("卸载", "Remove"), t("完成", "Done")]
+        : [t("欢迎", "Welcome"), t("位置", "Location"), t("选项", "Options"), t("安装", "Install"), t("完成", "Finish")];
+    property <int> step: root.page >= 10 ? root.page - 10 : root.page;
+
+    Rectangle {
+        border-width: 1px;
+        border-color: #0a0a0a;
+    }
+
+    HorizontalLayout {
+        padding: 1px;
+        // Left: brand panel.
+        Rectangle {
+            width: 210px;
+            background: #0a0a0a;
+            TouchArea {
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                        root.drag();
+                    }
+                }
+            }
+            VerticalLayout {
+                padding: 28px;
+                spacing: 0px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Image {
+                        source: @image-url("../../passany/assets/icon.svg");
+                        width: 30px;
+                        height: 30px;
+                    }
+                    Text {
+                        text: "PassAny";
+                        color: #ffffff;
+                        font-size: 18px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { height: 36px; }
+                for s[i] in root.steps: HorizontalLayout {
+                    height: 30px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: i == root.step ? #ffffff : i < root.step ? #a3a3a3 : #404040;
+                    }
+                    Text {
+                        text: s;
+                        font-size: 13px;
+                        font-weight: i == root.step ? 600 : 400;
+                        color: i == root.step ? #ffffff : i < root.step ? #a3a3a3 : #525252;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { }
+                Text {
+                    text: "v" + root.version;
+                    color: #525252;
+                    font-size: 11px;
+                }
+            }
+        }
+
+        // Right: page content.
+        Rectangle {
+            background: #ffffff;
+            TouchArea {
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                        root.drag();
+                    }
+                }
+            }
+            // Close.
+            Rectangle {
+                x: parent.width - 40px;
+                y: 8px;
+                width: 32px;
+                height: 28px;
+                border-radius: 4px;
+                visible: root.page != 3 && root.page != 11;
+                background: close.has-hover ? #f5f5f5 : transparent;
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+                    stroke: #525252;
+                    stroke-width: 1.4px;
+                }
+                close := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if root.page == 4 || root.page == 12 { root.finish(); } else { root.cancel(); }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: 36px;
+                padding-right: 36px;
+                padding-top: 44px;
+                padding-bottom: 28px;
+                spacing: 14px;
+                Text {
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: #0a0a0a;
+                    text: root.page == 0 ? t("欢迎安装 PassAny", "Welcome to PassAny")
+                        : root.page == 1 ? t("安装位置", "Install location")
+                        : root.page == 2 ? t("附加选项", "Options")
+                        : root.page == 3 ? t("正在安装", "Installing")
+                        : root.page == 4 ? (root.error != "" ? t("安装未完成", "Setup failed") : t("安装完成", "Setup complete"))
+                        : root.page == 10 ? t("卸载 PassAny", "Uninstall PassAny")
+                        : root.page == 11 ? t("正在卸载", "Removing")
+                        : t("卸载完成", "Uninstall complete");
+                }
+                Text {
+                    font-size: 13px;
+                    color: #525252;
+                    wrap: word-wrap;
+                    text: root.page == 0 ? t("用一套键盘和鼠标在 Mac 与 Windows 之间无缝切换，支持拖拽文件和共享剪贴板。安装只需几秒，仅为当前用户安装。", "One keyboard and mouse across Mac and Windows, with file drag-and-drop and a shared clipboard. Setup takes a few seconds and installs for the current user only.")
+                        : root.page == 1 ? t("PassAny 将安装到以下文件夹：", "PassAny will be installed in this folder:")
+                        : root.page == 2 ? t("开始菜单快捷方式和防火墙入站规则会一并添加（Windows 可能请求一次授权）。", "A Start menu shortcut and an inbound firewall rule are added too (Windows may ask for permission once).")
+                        : root.page == 3 || root.page == 11 ? root.status
+                        : root.page == 4 ? (root.error != "" ? root.error : t("PassAny 已安装。在另一台电脑上也安装后，输入对方的配对码即可连接。", "PassAny is installed. Install it on your other computer too, then enter its pairing code to connect."))
+                        : root.page == 10 ? t("将删除程序、快捷方式、开机自启和防火墙规则。配对与设置会保留，重新安装后可直接使用。", "This removes the app, its shortcuts, sign-in startup and the firewall rule. Pairing and settings are kept for a reinstall.")
+                        : (root.error != "" ? root.error : t("PassAny 已从这台电脑移除。", "PassAny has been removed from this computer."));
+                }
+                if root.page == 1: HorizontalLayout {
+                    spacing: 8px;
+                    height: 34px;
+                    LineEdit {
+                        height: 34px;
+                        text <=> root.install-dir;
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        text: t("浏览…", "Browse…");
+                        clicked => { root.browse(); }
+                    }
+                }
+                if root.page == 2: VerticalLayout {
+                    spacing: 4px;
+                    Check { text: t("开机自启", "Start at sign-in"); checked <=> root.autostart; }
+                    Check { text: t("创建桌面快捷方式", "Create a desktop shortcut"); checked <=> root.desktop; }
+                }
+                if root.page == 3 || root.page == 11: Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #e5e5e5;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.progress, 0, 1);
+                        height: parent.height;
+                        border-radius: 2px;
+                        background: #0a0a0a;
+                        animate width { duration: 180ms; }
+                    }
+                }
+                if root.page == 4 && root.error == "": Check {
+                    text: t("立即运行 PassAny", "Launch PassAny");
+                    checked <=> root.launch;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    if root.page == 0 || root.page == 1 || root.page == 2 || root.page == 10: Btn {
+                        text: t("取消", "Cancel");
+                        clicked => { root.cancel(); }
+                    }
+                    if root.page == 1 || root.page == 2: Btn {
+                        text: t("上一步", "Back");
+                        clicked => { root.page -= 1; }
+                    }
+                    if root.page == 0 || root.page == 1: Btn {
+                        text: t("下一步", "Next");
+                        primary: true;
+                        enabled: root.page != 1 || root.install-dir != "";
+                        clicked => { root.page += 1; }
+                    }
+                    if root.page == 2: Btn {
+                        text: t("安装", "Install");
+                        primary: true;
+                        clicked => { root.install(); }
+                    }
+                    if root.page == 10: Btn {
+                        text: t("卸载", "Uninstall");
+                        primary: true;
+                        clicked => { root.uninstall(); }
+                    }
+                    if root.page == 4 || root.page == 12: Btn {
+                        text: t("完成", "Finish");
+                        primary: true;
+                        clicked => { root.finish(); }
+                    }
+                }
+            }
+        }
+    }
+}

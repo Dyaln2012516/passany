@@ -1,0 +1,523 @@
+// PassAny - https://github.com/Dyaln2012516/passany
+// Copyright 2026 猛码 (mengma)
+// Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
+// SPDX-License-Identifier: Apache-2.0
+
+import { Button, ComboBox, LineEdit, Palette, Switch, VerticalBox } from "std-widgets.slint";
+
+export struct Tile {
+    label: string,
+    detail: string,
+    edit: string,
+    os: int,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    device: int,
+    name: string,
+    screen: int,
+    hot: bool,
+}
+
+export component MainWindow inherits Window {
+    title: "PassAny";
+    icon: @image-url("../assets/icon.png");
+    // Window chrome per OS, so the visible OUTER frame is golden on both:
+    // 680x420 (min 560x346). Mac: 28px title bar. Windows: set in main.rs.
+    in property <length> chrome-w: 0px;
+    in property <length> chrome-h: 28px;
+    preferred-width: 680px - chrome-w;
+    preferred-height: 420px - chrome-h;
+    min-width: 560px - chrome-w;
+    min-height: 346px - chrome-h;
+
+    in property <string> status;
+    in property <string> pair-code;
+    in property <string> pair-code-masked;
+    in property <string> pair-msg;
+    in property <int> pair-kind;
+    in property <string> permissions;
+    in property <bool> permissions-ok: true;
+    in property <int> device-count: 1;
+    in property <int> peer-count: 0;
+    in-out property <string> enter-code;
+    in-out property <string> enter-secret;
+    in-out property <string> secret;
+    in-out property <bool> code-visible: false;
+    in-out property <bool> copied: false;
+    in-out property <string> screen-name;
+    in-out property <bool> map-mods: true;
+    in-out property <bool> reverse-ring: false;
+    in property <[Tile]> tiles;
+    in property <float> layout-w: 1;
+    in property <float> layout-h: 1;
+    out property <float> canvas-width: screens-canvas.width / 1px;
+    out property <float> canvas-height: screens-canvas.height / 1px;
+    callback place(string, float, float);
+    // Arrangement canvas: zoom/pan on top of the fit-to-view scale, and the tile being dragged.
+    property <float> zoom: 1;
+    property <float> zoom0: 1;
+    property <length> pan-x;
+    property <length> pan-y;
+    property <length> pan-x0;
+    property <length> pan-y0;
+    property <float> tmp-tx;
+    property <float> tmp-ty;
+    property <string> drag-name;
+    property <length> drag-dx;
+    property <length> drag-dy;
+    property <bool> drag-moved;
+    property <length> tile-fit: root.fit-base * root.zoom;
+    property <length> org-x: (screens-canvas.width - root.layout-w * root.tile-fit) / 2 + root.pan-x;
+    property <length> org-y: (screens-canvas.height - root.layout-h * root.tile-fit) / 2 + root.pan-y;
+    function zoom-at(z: float, mx: length, my: length) {
+        root.tmp-tx = (mx - root.org-x) / root.tile-fit;
+        root.tmp-ty = (my - root.org-y) / root.tile-fit;
+        root.zoom = max(0.4, min(4, z));
+        root.pan-x = mx - (screens-canvas.width - root.layout-w * root.tile-fit) / 2 - root.tmp-tx * root.tile-fit;
+        root.pan-y = my - (screens-canvas.height - root.layout-h * root.tile-fit) / 2 - root.tmp-ty * root.tile-fit;
+    }
+    function fit() {
+        root.zoom = 1;
+        root.pan-x = 0;
+        root.pan-y = 0;
+    }
+    property <length> fit-base: min(
+        (screens-canvas.width - 16px) / max(root.layout-w, 1),
+        (screens-canvas.height - 16px) / max(root.layout-h, 1)
+    );
+    property <length> row-h: 36px;
+    property <bool> show-add: false;
+    property <bool> renaming: false;
+
+    in property <string> txt-screens;
+    in property <string> txt-hint;
+    in property <string> txt-screen-ph;
+    in property <string> txt-secret-ph;
+    in property <string> txt-peer-secret-ph;
+    in property <string> txt-pair-ph;
+    in property <string> txt-pair;
+    in property <string> txt-map;
+    in property <string> txt-reverse;
+    in property <string> txt-add-device;
+    in property <string> txt-perm-ok;
+    in property <string> txt-perm-missing;
+    in property <string> txt-perm-ax;
+    in property <string> txt-perm-im;
+    in property <string> txt-perm-fw;
+    // Backends report missing permissions by English name; show them localized.
+    pure function perm-text(p: string) -> string {
+        return txt-perm-missing + (p == "Accessibility · Input Monitoring" ? txt-perm-ax + " · " + txt-perm-im
+            : p == "Accessibility" ? txt-perm-ax
+            : p == "Input Monitoring" ? txt-perm-im
+            : p == "Firewall" ? txt-perm-fw
+            : p);
+    }
+    in-out property <int> lang-index: 0;
+    in-out property <string> sel-name;
+    in-out property <int> sel-screen: 0;
+
+    callback copy-code();
+    callback secret-changed(string);
+    callback arm-pair();
+    callback jump(string, int);
+    callback map-changed(bool);
+    callback reverse-changed(bool);
+    callback rename(string, int, string);
+    callback language-changed(int);
+    callback open-permissions();
+    callback refresh-permissions();
+
+    VerticalBox {
+        padding: 10px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: root.row-h;
+            Text {
+                text: status;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 80px;
+            }
+            Rectangle {
+                background: Palette.accent-background;
+                border-radius: 6px;
+                height: root.row-h;
+                min-width: 168px;
+                horizontal-stretch: 0;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    spacing: 2px;
+                    Text {
+                        text: root.code-visible ? root.pair-code : root.pair-code-masked;
+                        color: Palette.accent-foreground;
+                        font-size: 16px;
+                        font-weight: 700;
+                        letter-spacing: 1.5px;
+                        vertical-alignment: center;
+                        min-width: 100px;
+                        horizontal-stretch: 1;
+                    }
+                    eye-btn := TouchArea {
+                        width: 28px;
+                        mouse-cursor: pointer;
+                        clicked => { root.code-visible = !root.code-visible; }
+                        Image {
+                            source: root.code-visible ? @image-url("../assets/eye-off.svg") : @image-url("../assets/eye.svg");
+                            width: 16px; height: 16px;
+                            colorize: Palette.accent-foreground;
+                            opacity: eye-btn.has-hover ? 1.0 : 0.75;
+                        }
+                    }
+                    copy-btn := TouchArea {
+                        width: 28px;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.copy-code();
+                            root.copied = true;
+                            copied-timer.running = true;
+                        }
+                        Image {
+                            source: root.copied ? @image-url("../assets/check.svg") : @image-url("../assets/copy.svg");
+                            width: 16px; height: 16px;
+                            colorize: root.copied ? #3ddc84 : Palette.accent-foreground;
+                            opacity: copy-btn.has-hover || root.copied ? 1.0 : 0.75;
+                        }
+                    }
+                }
+            }
+            copied-timer := Timer {
+                interval: 1200ms;
+                running: false;
+                triggered => { root.copied = false; self.running = false; }
+            }
+            LineEdit {
+                height: root.row-h;
+                width: 168px;
+                placeholder-text: txt-secret-ph;
+                input-type: password;
+                text <=> root.secret;
+                edited(value) => { root.secret-changed(value); }
+            }
+        }
+
+        screens-canvas := Rectangle {
+            vertical-stretch: 1;
+            min-height: 120px;
+            preferred-height: 220px;
+            clip: true;
+            background: #141414;
+            border-radius: 6px;
+
+            ScaleRotateGestureHandler {
+                started => { root.zoom0 = root.zoom; }
+                updated => { root.zoom-at(root.zoom0 * self.scale, self.center.x, self.center.y); }
+                TouchArea {
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            root.pan-x0 = root.pan-x;
+                            root.pan-y0 = root.pan-y;
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            root.pan-x = root.pan-x0 + self.mouse-x - self.pressed-x;
+                            root.pan-y = root.pan-y0 + self.mouse-y - self.pressed-y;
+                        }
+                    }
+                    double-clicked => { root.fit(); }
+                    scroll-event(e) => {
+                        if (e.delta-y == 0) { return reject; }
+                        root.zoom-at(root.zoom * (e.delta-y > 0 ? 1.12 : 1 / 1.12), self.mouse-x, self.mouse-y);
+                        accept
+                    }
+                }
+            }
+
+            for tile[i] in root.tiles: tile-card := Rectangle {
+                clip: true;
+                x: root.org-x + tile.x * root.tile-fit + (tile.name == root.drag-name ? root.drag-dx : 0px);
+                y: root.org-y + tile.y * root.tile-fit + (tile.name == root.drag-name ? root.drag-dy : 0px);
+                width: tile.w * root.tile-fit;
+                height: tile.h * root.tile-fit;
+                background: tile.hot ? #15803d : #1d4e89;
+                border-width: 1px;
+                border-color: tile.name == root.sel-name && tile.screen == root.sel-screen ? #f0d080 : tile.hot ? #4ade80 : #8eb4d8;
+                border-radius: 4px;
+                Image {
+                    source: tile.os == 1 ? @image-url("../assets/os-windows.svg") : tile.os == 2 ? @image-url("../assets/os-linux.svg") : @image-url("../assets/os-mac.svg");
+                    width: min(tile-card.width * 0.32, tile-card.height * 0.34);
+                    height: self.width;
+                    x: (tile-card.width - self.width) / 2;
+                    y: max(4px, tile-card.height * 0.16);
+                    opacity: 0.92;
+                }
+                Text {
+                    text: tile.label;
+                    x: 6px;
+                    y: tile-card.height * 0.62;
+                    width: tile-card.width - 12px;
+                    height: tile-card.height * 0.16;
+                    overflow: elide;
+                    color: #ffffff;
+                    font-weight: 600;
+                    font-size: max(8px, min(14px, tile-card.height * 0.14));
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: tile.detail;
+                    x: 6px;
+                    y: tile-card.height * 0.78;
+                    width: tile-card.width - 12px;
+                    height: tile-card.height * 0.14;
+                    overflow: elide;
+                    color: #d5deea;
+                    font-size: max(7px, min(12px, tile-card.height * 0.11));
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    x: tile-card.width - self.width - 6px;
+                    y: 6px;
+                    width: max(18px, min(26px, tile-card.height * 0.16));
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: #00000055;
+                    border-width: 1px;
+                    border-color: #ffffffaa;
+                    Text {
+                        text: i + 1;
+                        color: #ffffff;
+                        font-size: parent.height * 0.55;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                            root.drag-name = tile.name;
+                            root.drag-dx = 0;
+                            root.drag-dy = 0;
+                            root.drag-moved = false;
+                        }
+                        if (ev.kind == PointerEventKind.up && root.drag-name == tile.name) {
+                            if (root.drag-moved) {
+                                root.place(tile.name, root.drag-dx / root.tile-fit, root.drag-dy / root.tile-fit);
+                            }
+                            root.drag-name = "";
+                            root.drag-dx = 0;
+                            root.drag-dy = 0;
+                        }
+                    }
+                    // The card moves with the pointer, so each delta is incremental.
+                    moved => {
+                        if (self.pressed && root.drag-name == tile.name) {
+                            root.drag-dx += self.mouse-x - self.pressed-x;
+                            root.drag-dy += self.mouse-y - self.pressed-y;
+                            if (abs(root.drag-dx) + abs(root.drag-dy) > 6px) {
+                                root.drag-moved = true;
+                            }
+                        }
+                    }
+                    clicked => {
+                        if (root.drag-moved) { return; }
+                        root.sel-name = tile.name;
+                        root.sel-screen = tile.screen;
+                        root.screen-name = tile.edit;
+                        root.renaming = false;
+                        // Jump after the double-click window, so a rename doesn't jump.
+                        jump-later.running = false;
+                        jump-later.running = true;
+                    }
+                    double-clicked => {
+                        if (root.drag-moved) { return; }
+                        jump-later.running = false;
+                        root.sel-name = tile.name;
+                        root.sel-screen = tile.screen;
+                        root.screen-name = tile.edit;
+                        root.renaming = true;
+                    }
+                }
+            }
+
+            if root.zoom != 1 || root.pan-x != 0 || root.pan-y != 0: Rectangle {
+                x: parent.width - self.width - 6px;
+                y: 6px;
+                width: 24px;
+                height: 24px;
+                border-radius: 4px;
+                background: fit-ta.has-hover ? #ffffff30 : #ffffff18;
+                Text {
+                    text: "⤢";
+                    color: #ffffff;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                fit-ta := TouchArea {
+                    clicked => { root.fit(); }
+                }
+            }
+        }
+
+        jump-later := Timer {
+            interval: 350ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                root.jump(root.sel-name, root.sel-screen);
+            }
+        }
+
+        if root.renaming: HorizontalLayout {
+            spacing: 8px;
+            height: root.row-h;
+            LineEdit {
+                height: root.row-h;
+                placeholder-text: txt-screen-ph;
+                text <=> root.screen-name;
+                horizontal-stretch: 1;
+                init => { self.focus(); self.select-all(); }
+                accepted(text) => {
+                    root.rename(root.sel-name, root.sel-screen, text);
+                    root.renaming = false;
+                }
+            }
+            Button {
+                height: root.row-h;
+                text: "OK";
+                min-width: 64px;
+                clicked => {
+                    root.rename(root.sel-name, root.sel-screen, root.screen-name);
+                    root.renaming = false;
+                }
+            }
+        }
+
+        if root.peer-count == 0 || root.show-add: HorizontalLayout {
+            spacing: 8px;
+            height: root.row-h;
+            LineEdit {
+                height: root.row-h;
+                placeholder-text: txt-pair-ph;
+                text <=> root.enter-code;
+                horizontal-stretch: 1;
+            }
+            LineEdit {
+                height: root.row-h;
+                placeholder-text: txt-peer-secret-ph;
+                input-type: password;
+                text <=> root.enter-secret;
+                horizontal-stretch: 1;
+            }
+            Button {
+                height: root.row-h;
+                text: txt-pair;
+                min-width: 72px;
+                clicked => {
+                    root.arm-pair();
+                    root.show-add = false;
+                }
+            }
+        }
+
+        if root.pair-msg != "": Text {
+            text: root.pair-msg;
+            font-size: 13px;
+            font-weight: 600;
+            color: root.pair-kind == 1 ? #16a34a : root.pair-kind == 2 ? #dc2626 : #2563eb;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            height: root.row-h;
+            TouchArea {
+                horizontal-stretch: 1;
+                mouse-cursor: root.permissions-ok ? default : pointer;
+                clicked => { if (!root.permissions-ok) { root.open-permissions(); } }
+                Text {
+                    text: root.permissions-ok ? txt-perm-ok : perm-text(root.permissions);
+                    font-size: 11px;
+                    color: root.permissions-ok ? #16a34a : #dc2626;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            Switch {
+                text: txt-map;
+                checked <=> root.map-mods;
+                toggled => { root.map-changed(root.map-mods); }
+            }
+            if root.device-count >= 3: Switch {
+                text: txt-reverse;
+                checked <=> root.reverse-ring;
+                toggled => { root.reverse-changed(root.reverse-ring); }
+            }
+            if root.peer-count > 0 && !root.show-add: Button {
+                height: root.row-h;
+                text: txt-add-device;
+                clicked => { root.show-add = true; }
+            }
+            ComboBox {
+                width: 120px;
+                height: root.row-h;
+                model: [
+                    "简体中文", "繁體中文", "English", "日本語", "한국어", "Español",
+                    "Français", "Deutsch", "Português", "Русский", "العربية", "हिन्दी",
+                ];
+                current-index <=> root.lang-index;
+                selected(value) => { root.language-changed(root.lang-index); }
+            }
+        }
+    }
+}
+
+export component AppTray inherits SystemTrayIcon {
+    in property <image> tray-image;
+    in property <string> txt-status;
+    in property <string> txt-show;
+    in property <string> txt-pause;
+    in property <string> txt-resume;
+    in property <string> txt-autostart;
+    in property <string> txt-version;
+    in property <string> txt-quit;
+    in-out property <bool> paused;
+    in-out property <bool> autostart;
+    icon: tray-image;
+    tooltip: "PassAny";
+    callback show-window();
+    callback toggle-pause();
+    callback set-autostart(bool);
+    callback quit-app();
+    clicked => { root.show-window(); }
+    Menu {
+        MenuItem { title: root.txt-status; enabled: false; }
+        MenuSeparator {}
+        MenuItem { title: root.txt-show; activated => root.show-window(); }
+        MenuItem { title: root.paused ? root.txt-resume : root.txt-pause; activated => root.toggle-pause(); }
+        MenuItem {
+            title: root.txt-autostart;
+            checkable: true;
+            checked: root.autostart;
+            activated => { root.set-autostart(!root.autostart); }
+        }
+        MenuSeparator {}
+        MenuItem { title: root.txt-version; enabled: false; }
+        MenuItem { title: root.txt-quit; activated => root.quit-app(); }
+    }
+}

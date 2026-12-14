@@ -1,0 +1,25 @@
+# PassAny - https://github.com/Dyaln2012516/passany
+# Copyright 2026 猛码 (mengma)
+# Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "passany-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Linux Wayland and X11 backend for passany"
+
+[dependencies]
+passany-core = { path = "../../crates/core", default-features = false }
+x11rb = { version = "0.13", features = ["randr", "xinput", "xtest", "xfixes"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "input_capture", "clipboard"] }
+libc = "0.2"
+reis = "0.7"
+tokio = { workspace = true }
+wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-scanner = "0.31"
