@@ -17,7 +17,7 @@ pub mod quic;
 pub mod topology;
 pub mod transfer;
 
-pub use backend::{Apply, Backend, LocalEv, PasteSlot, INPUT_WAKE};
+pub use backend::{emit, set_sink, Apply, Backend, LocalEv, PasteSlot, INPUT_WAKE};
 pub use control::{Action, Control, Device, Mode};
 pub use discover::{choose_ip, parse_manual, Nic};
 #[cfg(feature = "net")]

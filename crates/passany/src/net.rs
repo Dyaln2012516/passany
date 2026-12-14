@@ -314,13 +314,6 @@ pub async fn run(
             _ = tick.tick() => {
                 reap_dead(&mut control, &mut peers, &mut by_fp, &mut greeted, &apply_tx, &mut highlight_until);
                 retry_offers(&mut pending_offers, &peers, &mut control, &mut pair);
-                if probe::enabled() {
-                    let t = probe::now();
-                    for conn in peers.values() {
-                        let _ = passany_core::send_dgram(conn, &Msg::Ping { t, dgram: true });
-                        send_ordered(conn, Msg::Ping { t, dgram: false });
-                    }
-                }
                 if XFER_FAILED.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     pair.say_for("err-transfer", Duration::from_secs(10));
                 }
@@ -661,15 +654,6 @@ async fn on_peer(
             }
         }
         _ if !trusted => {}
-        Msg::Ping { t, dgram } => {
-            let pong = Msg::Pong { t, dgram };
-            if dgram {
-                let _ = passany_core::send_dgram(&conn, &pong);
-            } else {
-                send_ordered(&conn, pong);
-            }
-        }
-        Msg::Pong { t, dgram } => probe::record(t, dgram),
         Msg::Mouse(mouse) => {
             let actions = control.on_remote_mouse(&mouse);
             dispatch(control, actions, peers, apply_tx, highlight);
@@ -996,59 +980,6 @@ fn dispatch(
     }
 }
 
-/// Test hook behind --probe: an unpaired certificate dials addr and tries to
-/// push clipboard text and input. Prints what the peer did.
-pub fn probe(addr: SocketAddr) {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("rt");
-    rt.block_on(async move {
-        let node = Node::bind(
-            "0.0.0.0:0".parse().unwrap(),
-            passany_core::Identity::generate().unwrap(),
-        )
-        .expect("bind");
-        node.set_pairing(true);
-        let started = Instant::now();
-        let conn = match node.connect(addr).await {
-            Ok(c) => c,
-            Err(e) => {
-                println!("probe: TLS refused: {e}");
-                return;
-            }
-        };
-        println!("probe: TLS up (pairing-only expected)");
-        let clip = passany_core::Clip {
-            text: Some("passany-probe-clip".into()),
-            ..Default::default()
-        };
-        println!(
-            "probe: clip send {:?}",
-            passany_core::send_msg(&conn, &Msg::Clip(clip)).await
-        );
-        for i in 0..20 {
-            let m = passany_core::Mouse {
-                screen: 0,
-                nx: 0.5,
-                ny: 0.5,
-                x: 100.0 + i as f32,
-                y: 100.0,
-                buttons: 0,
-                wheel: 0,
-            };
-            let _ = passany_core::send_dgram(&conn, &Msg::Mouse(m));
-        }
-        let _ = passany_core::send_dgram(&conn, &Msg::ReleaseAll);
-        println!("probe: input sent");
-        let reason = conn.closed().await;
-        println!(
-            "probe: closed by peer after {:.1}s: {reason}",
-            started.elapsed().as_secs_f32()
-        );
-    });
-}
-
 /// How long an unpinned certificate may stay connected to try pairing.
 const PAIRING_WINDOW: Duration = Duration::from_secs(20);
 
@@ -1142,7 +1073,7 @@ fn schedule_dial(
 ) {
     let now = Instant::now();
     if let Some(state) = dialing.get(&addr) {
-        if state.inflight || now.saturating_duration_since(state.started) < Duration::from_secs(3) {
+        if state.inflight || now.saturating_duration_since(state.started) < Duration::from_secs(1) {
             return;
         }
     }
@@ -1306,7 +1237,6 @@ struct Pacer {
     rate: f64,
     debt: Duration,
     checked: Instant,
-    logged: Instant,
 }
 
 impl Pacer {
@@ -1322,7 +1252,6 @@ impl Pacer {
             rate: 8.0 * 1024.0 * 1024.0,
             debt: Duration::ZERO,
             checked: Instant::now(),
-            logged: Instant::now(),
         }
     }
 
@@ -1343,15 +1272,6 @@ impl Pacer {
             } else {
                 (self.rate * 1.1).min(Self::MAX_RATE)
             };
-            if probe::enabled() && self.logged.elapsed() >= Duration::from_secs(2) {
-                self.logged = Instant::now();
-                eprintln!(
-                    "pace: rtt {:.1} base {:.1} ms, {:.1} MB/s",
-                    rtt.as_secs_f64() * 1e3,
-                    base.as_secs_f64() * 1e3,
-                    self.rate / 1048576.0
-                );
-            }
         }
         self.debt += Duration::from_secs_f64(bytes as f64 / self.rate);
         // Timers are millisecond-grained; sleep in a few-ms steps.
@@ -2093,62 +2013,5 @@ mod tests {
         assert!(!saved.contains("trust="), "nothing pinned");
         assert!(saved.contains("secret_key=") && !saved.contains("secret=pw"));
         let _ = std::fs::remove_dir_all(&dir_b);
-    }
-}
-
-/// Round-trip probe for measuring input latency, on when PASSANY_PING is set.
-/// Prints p50/p95/max every few seconds for both input paths.
-mod probe {
-    use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
-
-    static START: OnceLock<Instant> = OnceLock::new();
-    static SAMPLES: Mutex<(Vec<u64>, Vec<u64>, Option<Instant>)> =
-        Mutex::new((Vec::new(), Vec::new(), None));
-
-    pub fn enabled() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("PASSANY_PING").is_some())
-    }
-
-    pub fn now() -> u64 {
-        START.get_or_init(Instant::now).elapsed().as_micros() as u64
-    }
-
-    pub fn record(t: u64, dgram: bool) {
-        if !enabled() {
-            return;
-        }
-        let rtt = now().saturating_sub(t);
-        let mut s = SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
-        if dgram {
-            s.1.push(rtt)
-        } else {
-            s.0.push(rtt)
-        }
-        let since = *s.2.get_or_insert_with(Instant::now);
-        if since.elapsed().as_secs() < 5 {
-            return;
-        }
-        let fmt = |v: &mut Vec<u64>| {
-            if v.is_empty() {
-                return "-".to_string();
-            }
-            v.sort_unstable();
-            let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
-            let out = format!(
-                "p50 {:.1} p95 {:.1} max {:.1} ms (n={})",
-                at(0.5),
-                at(0.95),
-                at(1.0),
-                v.len()
-            );
-            v.clear();
-            out
-        };
-        let stream = fmt(&mut s.0);
-        let dg = fmt(&mut s.1);
-        eprintln!("ping: stream {stream} | dgram {dg}");
-        s.2 = Some(Instant::now());
     }
 }

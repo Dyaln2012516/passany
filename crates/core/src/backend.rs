@@ -104,6 +104,23 @@ pub enum LocalEv {
     Paste(u64),
 }
 
+type Sink = Box<dyn Fn(LocalEv) -> Result<(), LocalEv> + Send + Sync>;
+static SINK: std::sync::OnceLock<Sink> = std::sync::OnceLock::new();
+
+/// Lets hooks hand input straight to the network loop instead of waking the
+/// poll thread first.
+pub fn set_sink(sink: Sink) {
+    let _ = SINK.set(sink);
+}
+
+/// Err(ev) when no sink is set, so the caller can queue it the old way.
+pub fn emit(ev: LocalEv) -> Result<(), LocalEv> {
+    match SINK.get() {
+        Some(sink) => sink(ev),
+        None => Err(ev),
+    }
+}
+
 pub trait Backend: Send {
     fn screens(&mut self) -> Vec<ScreenInfo>;
     fn poll(&mut self, wait: Duration) -> Vec<LocalEv>;

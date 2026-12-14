@@ -64,6 +64,7 @@ pub struct Mac {
     paste_tx: Sender<u64>,
     paste_slot: Arc<PasteSlot>,
     last_board: Instant,
+    board_count: i64,
     pending_drag: Option<Vec<std::path::PathBuf>>,
 }
 
@@ -87,6 +88,7 @@ pub fn open() -> Host {
         last_board: Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now),
+        board_count: -1,
         pending_drag: None,
     };
     unsafe {
@@ -293,7 +295,10 @@ fn run_tap(tx: Sender<LocalEv>) {
                 TAP_LEFT_DOWN.store(false, Ordering::SeqCst);
             }
             if let Some(ev) = translate(kind, event) {
-                let _ = tx.send(ev);
+                if let Err(ev) = passany_core::emit(ev) {
+                    let _ = tx.send(ev);
+                }
+                // The poll thread still re-pins the parked cursor.
                 passany_core::INPUT_WAKE.notify();
             }
             if CAPTURE.load(Ordering::Relaxed) {
@@ -736,6 +741,12 @@ impl Backend for Mac {
         // Pasteboard reads are ObjC IPC, too slow for every mouse poll.
         if self.last_board.elapsed() >= Duration::from_millis(400) {
             self.last_board = Instant::now();
+            // Only read the contents (maybe a big image) when they changed.
+            let count = pasteboard::change_count();
+            if count == self.board_count {
+                return out;
+            }
+            self.board_count = count;
             if let Some(clip) = pasteboard::read() {
                 out.push(LocalEv::Clipboard(clip));
             }

@@ -23,6 +23,16 @@ static PASTE: Mutex<Option<PasteWait>> = Mutex::new(None);
 static READY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static SEEN_FILES: Mutex<String> = Mutex::new(String::new());
 
+pub fn change_count() -> i64 {
+    unsafe {
+        let pb: *mut Object = msg_send![class!(NSPasteboard), generalPasteboard];
+        if pb.is_null() {
+            return -1;
+        }
+        msg_send![pb, changeCount]
+    }
+}
+
 pub fn read() -> Option<Clip> {
     unsafe {
         let pb: *mut Object = msg_send![class!(NSPasteboard), generalPasteboard];

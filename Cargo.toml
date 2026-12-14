@@ -37,8 +37,31 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 
 [profile.release]
 strip = true
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+opt-level = "z"
+
+# Size-tuned build, but crypto and packet handling stay fast.
+[profile.release.package.argon2]
+opt-level = 3
+
+[profile.release.package.blake2]
+opt-level = 3
+
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.quinn-proto]
+opt-level = 3
+
+[profile.release.package.passany-core]
+opt-level = 3
 
 [profile.dev.package.argon2]
 opt-level = 3

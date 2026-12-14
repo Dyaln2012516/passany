@@ -590,6 +590,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 fn push(ev: LocalEv) {
+    let Err(ev) = passany_core::emit(ev) else {
+        return;
+    };
     if let Some(tx) = EVENTS.lock().ok().and_then(|g| g.as_ref().cloned()) {
         let _ = tx.send(ev);
         passany_core::INPUT_WAKE.notify();

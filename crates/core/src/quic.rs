@@ -233,10 +233,10 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.max_concurrent_uni_streams(64u32.into());
     t.max_concurrent_bidi_streams(8u32.into());
-    if let Ok(idle) = Duration::from_secs(7).try_into() {
+    if let Ok(idle) = Duration::from_secs(4).try_into() {
         t.max_idle_timeout(Some(idle));
     }
-    t.keep_alive_interval(Some(Duration::from_secs(2)));
+    t.keep_alive_interval(Some(Duration::from_secs(1)));
     // Cap what one stream may have in flight, so a file stream can't pile up
     // much data ahead of input. The sender also paces by delay (net.rs).
     t.stream_receive_window((512 * 1024u32).into());

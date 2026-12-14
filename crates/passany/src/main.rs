@@ -26,15 +26,6 @@ use crate::net::{UiCmd, UiModel};
 slint::include_modules!();
 
 fn main() {
-    // Test hook: passany --probe <ip:port> dials with a fresh, unpaired
-    // certificate and tries to inject clipboard and input, then reports.
-    let args: Vec<String> = std::env::args().collect();
-    if let Some(i) = args.iter().position(|a| a == "--probe") {
-        if let Some(addr) = args.get(i + 1).and_then(|a| a.parse().ok()) {
-            net::probe(addr);
-        }
-        return;
-    }
     let dir = config::config_dir();
     let _ = std::fs::create_dir_all(&dir);
     let mut cfg = Config::load(&dir);
@@ -73,10 +64,11 @@ fn main() {
     let (local_tx, local_rx) = tokio::sync::mpsc::unbounded_channel::<LocalEv>();
     let (apply_tx, apply_rx) = std::sync::mpsc::channel::<Apply>();
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiCmd>();
-    scripted_pairing(&ui_tx);
     let paste_rx = host.paste_rx;
     let paste_slot = host.paste_slot;
 
+    let sink = local_tx.clone();
+    passany_core::set_sink(Box::new(move |ev| sink.send(ev).map_err(|e| e.0)));
     std::thread::Builder::new()
         .name("passany-input".into())
         .spawn(move || input_loop(backend, local_tx, apply_rx))
@@ -338,19 +330,6 @@ fn main() {
     }));
     REFRESH.with(|r| r.borrow().as_ref().map(|f| f()));
 
-    // PASSANY_SNAPSHOT=<file.bmp>: save the window every 2s (for checks without screen capture).
-    let snap_timer = Timer::default();
-    if let Some(path) = std::env::var_os("PASSANY_SNAPSHOT") {
-        let ui_snap = ui.as_weak();
-        snap_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
-            if let Some(ui) = ui_snap.upgrade() {
-                if let Ok(buf) = ui.window().take_snapshot() {
-                    let _ = std::fs::write(&path, bmp(buf.width(), buf.height(), buf.as_bytes()));
-                }
-            }
-        });
-    }
-
     {
         let (ok, text) = platform_permissions();
         ui.set_permissions_ok(ok);
@@ -489,26 +468,6 @@ fn input_loop(
             }
         }
     }
-}
-
-/// 32-bit BMP from RGBA rows.
-fn bmp(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    let size = 54 + w as usize * h as usize * 4;
-    let mut out = Vec::with_capacity(size);
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&(size as u32).to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
-    out.extend_from_slice(&54u32.to_le_bytes());
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(w as i32).to_le_bytes());
-    out.extend_from_slice(&(-(h as i32)).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&[0; 24]);
-    for px in rgba.as_chunks::<4>().0 {
-        out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-    }
-    out
 }
 
 /// mono: black glyph on transparent (macOS template image); else the colored app icon.
@@ -767,22 +726,5 @@ fn platform_open_permissions() {
     #[cfg(target_os = "windows")]
     {
         passany_windows::open_permission_settings();
-    }
-}
-
-/// Test hooks that drive the same commands as the UI: PASSANY_SET_SECRET sets
-/// our secret (empty clears it); PASSANY_PAIR (+ PASSANY_PAIR_SECRET) presses
-/// Pair a few seconds after start.
-fn scripted_pairing(ui_tx: &tokio::sync::mpsc::UnboundedSender<UiCmd>) {
-    if let Ok(secret) = std::env::var("PASSANY_SET_SECRET") {
-        let _ = ui_tx.send(UiCmd::Secret(secret));
-    }
-    if let Ok(code) = std::env::var("PASSANY_PAIR") {
-        let secret = std::env::var("PASSANY_PAIR_SECRET").unwrap_or_default();
-        let tx = ui_tx.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(4));
-            let _ = tx.send(UiCmd::Pair { code, secret });
-        });
     }
 }
