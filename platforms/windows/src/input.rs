@@ -109,7 +109,8 @@ pub fn open() -> Host {
         paste_rx,
         paste_slot: slot,
         note: String::new(),
-        permissions_ok: crate::firewall::rule_present(),
+        // Checked in the background right after start; netsh is slow.
+        permissions_ok: true,
     }
 }
 
@@ -207,7 +208,8 @@ fn os_thread(
         }
     }
     let _hwnd = clipboard::install(slot.clone(), paste_tx.clone());
-    crate::firewall::ensure_inbound();
+    // PowerShell takes a second or more; the hooks must not wait on it.
+    std::thread::spawn(crate::firewall::ensure_inbound);
     crate::drag::install();
     let formats = clipboard::formats();
     std::thread::Builder::new()

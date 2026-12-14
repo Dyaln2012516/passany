@@ -175,17 +175,7 @@ fn main() {
     });
     let model_perm = model.clone();
     let ui_perm = ui.as_weak();
-    ui.on_refresh_permissions(move || {
-        let (ok, text) = platform_permissions();
-        if let Ok(mut m) = model_perm.lock() {
-            m.permissions_ok = ok;
-            m.permissions = text.clone();
-        }
-        if let Some(ui) = ui_perm.upgrade() {
-            ui.set_permissions_ok(ok);
-            ui.set_permissions(text.into());
-        }
-    });
+    ui.on_refresh_permissions(move || refresh_permissions(ui_perm.clone(), model_perm.clone()));
     ui.on_rename(move |device, screen, name| {
         let _ = ui_tx_rename.send(UiCmd::Rename(device.to_string(), screen, name.to_string()));
     });
@@ -206,15 +196,9 @@ fn main() {
     let win = ui.as_weak();
     let model_show = model.clone();
     tray.on_show_window(move || {
-        if let Some(win) = win.upgrade() {
-            let (ok, text) = platform_permissions();
-            win.set_permissions_ok(ok);
-            win.set_permissions(text.clone().into());
-            if let Ok(mut m) = model_show.lock() {
-                m.permissions_ok = ok;
-                m.permissions = text;
-            }
-            let _ = win.show();
+        if let Some(w) = win.upgrade() {
+            refresh_permissions(win.clone(), model_show.clone());
+            let _ = w.show();
             #[cfg(target_os = "macos")]
             passany_macos::activate_app();
         }
@@ -330,11 +314,7 @@ fn main() {
     }));
     REFRESH.with(|r| r.borrow().as_ref().map(|f| f()));
 
-    {
-        let (ok, text) = platform_permissions();
-        ui.set_permissions_ok(ok);
-        ui.set_permissions(text.into());
-    }
+    refresh_permissions(ui.as_weak(), model.clone());
     ui.show().expect("show");
     // Slint's min size isn't enforced by winit on Windows; set it directly.
     {
@@ -699,6 +679,21 @@ struct PlatformHost {
     paste_slot: Arc<passany_core::PasteSlot>,
     note: String,
     permissions_ok: bool,
+}
+
+/// Re-check permissions off the UI thread (Windows asks netsh, which is slow).
+fn refresh_permissions(ui: slint::Weak<MainWindow>, model: Arc<Mutex<UiModel>>) {
+    std::thread::spawn(move || {
+        let (ok, text) = platform_permissions();
+        if let Ok(mut m) = model.lock() {
+            m.permissions_ok = ok;
+            m.permissions = text.clone();
+        }
+        let _ = ui.upgrade_in_event_loop(move |ui| {
+            ui.set_permissions_ok(ok);
+            ui.set_permissions(text.into());
+        });
+    });
 }
 
 fn platform_permissions() -> (bool, String) {
