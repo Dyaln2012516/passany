@@ -739,8 +739,9 @@ async fn on_peer(
                         // Keys and clicks are their own streams at priority 0; file data
                         // only gets what they leave.
                         let _ = send.set_priority(-1);
+                        let mut pacer = Pacer::new(conn.clone());
                         for (rel, path) in files {
-                            send_tree(&mut send, &path, &rel, id, &done).await?;
+                            send_tree(&mut send, &path, &rel, id, &done, &mut pacer).await?;
                         }
                         send.finish().map_err(|e| e.to_string())
                     };
@@ -1253,6 +1254,7 @@ async fn send_tree(
     rel: &str,
     id: u64,
     done: &std::sync::atomic::AtomicU64,
+    pacer: &mut Pacer,
 ) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let path = path.to_path_buf();
@@ -1269,6 +1271,7 @@ async fn send_tree(
         let len = chunk.data.len() as u64;
         write_frame(send, &Msg::FileChunk(chunk)).await?;
         done.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
+        pacer.sent(len).await;
         if last {
             let hash = worker
                 .await
@@ -1287,6 +1290,56 @@ async fn send_tree(
         }
     }
     Ok(())
+}
+
+/// Paces file data by delay, LEDBAT style. Priority alone only orders our
+/// own send queue; a full Wi-Fi or router queue still holds mouse packets
+/// back. So watch the RTT: when it climbs above the quietest value seen, the
+/// transfer is building a queue and backs off; when it doesn't, speed up.
+struct Pacer {
+    conn: passany_core::Connection,
+    base: Duration,
+    rate: f64,
+    debt: Duration,
+    checked: Instant,
+}
+
+impl Pacer {
+    const MIN_RATE: f64 = 256.0 * 1024.0;
+    const MAX_RATE: f64 = 1024.0 * 1024.0 * 1024.0;
+    /// Queueing delay we accept on top of the base RTT.
+    const TARGET: Duration = Duration::from_millis(3);
+
+    fn new(conn: passany_core::Connection) -> Self {
+        let base = conn.rtt();
+        Pacer {
+            conn,
+            base,
+            rate: 4.0 * 1024.0 * 1024.0,
+            debt: Duration::ZERO,
+            checked: Instant::now(),
+        }
+    }
+
+    async fn sent(&mut self, bytes: u64) {
+        if self.checked.elapsed() >= Duration::from_millis(40) {
+            self.checked = Instant::now();
+            let rtt = self.conn.rtt();
+            self.base = self.base.min(rtt);
+            self.rate = if rtt > self.base + Self::TARGET {
+                (self.rate * 0.75).max(Self::MIN_RATE)
+            } else {
+                (self.rate * 1.12).min(Self::MAX_RATE)
+            };
+        }
+        self.debt += Duration::from_secs_f64(bytes as f64 / self.rate);
+        // Timers are millisecond-grained; sleep in a few-ms steps.
+        if self.debt >= Duration::from_millis(4) {
+            let start = Instant::now();
+            tokio::time::sleep(self.debt).await;
+            self.debt = self.debt.saturating_sub(start.elapsed());
+        }
+    }
 }
 
 async fn receive_files(
@@ -1588,7 +1641,8 @@ fn downloads() -> PathBuf {
 fn rand_id() -> u64 {
     let mut buf = [0u8; 8];
     let _ = getrandom::getrandom(&mut buf);
-    u64::from_le_bytes(buf)
+    // Clear the drag bit, or a clipboard paste could be taken for a drag.
+    u64::from_le_bytes(buf) & !DRAG_BIT
 }
 
 /// Interfaces, re-read at most every 5s (the net tick runs every 100ms, and
