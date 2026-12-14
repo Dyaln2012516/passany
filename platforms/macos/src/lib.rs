@@ -21,7 +21,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 pub use input::{nics, open, open_permission_settings, permission_status, Host};
 #[cfg(target_os = "macos")]
-pub use tray::{activate_app, mark_tray_template};
+pub use tray::{activate_app, mark_tray_template, menu_bar_dark, set_tray_template};
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
@@ -73,6 +73,10 @@ mod stub {
     pub fn activate_app() {}
 
     pub fn mark_tray_template() {}
+    pub fn set_tray_template(_on: bool) {}
+    pub fn menu_bar_dark() -> bool {
+        false
+    }
 
     pub fn nics() -> Vec<passany_core::Nic> {
         Vec::new()

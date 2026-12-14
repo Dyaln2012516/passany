@@ -496,6 +496,9 @@ export component AppTray inherits SystemTrayIcon {
     in property <string> txt-autostart;
     in property <string> txt-version;
     in property <string> txt-quit;
+    in property <string> txt-tasks;
+    in property <string> txt-no-tasks;
+    in property <[string]> tasks;
     in-out property <bool> paused;
     in-out property <bool> autostart;
     icon: tray-image;
@@ -507,6 +510,11 @@ export component AppTray inherits SystemTrayIcon {
     clicked => { root.show-window(); }
     Menu {
         MenuItem { title: root.txt-status; enabled: false; }
+        Menu {
+            title: root.txt-tasks;
+            if root.tasks.length == 0: MenuItem { title: root.txt-no-tasks; enabled: false; }
+            for task in root.tasks: MenuItem { title: task; enabled: false; }
+        }
         MenuSeparator {}
         MenuItem { title: root.txt-show; activated => root.show-window(); }
         MenuItem { title: root.paused ? root.txt-resume : root.txt-pause; activated => root.toggle-pause(); }

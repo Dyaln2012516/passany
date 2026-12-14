@@ -20,6 +20,64 @@ pub fn split_name(name: &str) -> (&str, Option<&str>) {
 }
 
 /// `name.ext` → `name (2).ext` when `name.ext` already exists. Never overwrites.
+/// Move a file or folder into 'dest' under a free name. Falls back to copy +
+/// delete when a plain rename can't cross volumes (e.g. C: to a desktop on D:).
+pub fn move_into(path: &Path, dest: &Path) -> std::io::Result<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let target = collision_name(dest, &name);
+    if std::fs::rename(path, &target).is_ok() {
+        return Ok(target);
+    }
+    copy_tree(path, &target)?;
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)?;
+    } else {
+        std::fs::remove_file(path)?;
+    }
+    Ok(target)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// Finish a drop: move the staged items into 'dest' (or leave them next to
+/// the staging folder when nothing is under the cursor) and tidy up.
+pub fn place_staged(paths: &[PathBuf], dest: Option<PathBuf>) {
+    let stage = paths
+        .first()
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf);
+    let Some(dest) = dest.or_else(|| stage.as_ref()?.parent().map(Path::to_path_buf)) else {
+        return;
+    };
+    for path in paths {
+        if path.parent() == Some(dest.as_path()) {
+            continue;
+        }
+        match move_into(path, &dest) {
+            Ok(target) => eprintln!("drop: {}", target.display()),
+            Err(err) => eprintln!(
+                "drop: could not move {} to {}: {err}",
+                path.display(),
+                dest.display()
+            ),
+        }
+    }
+    if let Some(stage) = stage {
+        let _ = std::fs::remove_dir(stage);
+    }
+}
+
 pub fn collision_name(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {

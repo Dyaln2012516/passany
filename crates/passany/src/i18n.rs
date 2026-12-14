@@ -60,6 +60,8 @@ struct Copy {
     driving: &'static str,
     driven: &'static str,
     peers: &'static str,
+    tasks: &'static str,
+    no_tasks: &'static str,
 }
 
 const ZH_CN: Copy = Copy {
@@ -102,6 +104,8 @@ const ZH_CN: Copy = Copy {
     driving: "正在控制 {name}",
     driven: "被控制",
     peers: "已连接 {n} 台",
+    tasks: "进行中的任务",
+    no_tasks: "无任务",
 };
 
 const ZH_TW: Copy = Copy {
@@ -144,6 +148,8 @@ const ZH_TW: Copy = Copy {
     driving: "正在控制 {name}",
     driven: "被控制",
     peers: "已連線 {n} 台",
+    tasks: "進行中的任務",
+    no_tasks: "沒有任務",
 };
 
 const EN: Copy = Copy {
@@ -186,6 +192,8 @@ const EN: Copy = Copy {
     driving: "driving {name}",
     driven: "driven",
     peers: "{n} connected",
+    tasks: "Active tasks",
+    no_tasks: "No tasks",
 };
 
 const JA: Copy = Copy {
@@ -228,6 +236,8 @@ const JA: Copy = Copy {
     driving: "{name} を操作中",
     driven: "操作されています",
     peers: "{n} 台接続中",
+    tasks: "進行中のタスク",
+    no_tasks: "タスクはありません",
 };
 
 const KO: Copy = Copy {
@@ -270,6 +280,8 @@ const KO: Copy = Copy {
     driving: "{name} 제어 중",
     driven: "제어되는 중",
     peers: "{n}대 연결됨",
+    tasks: "진행 중인 작업",
+    no_tasks: "작업 없음",
 };
 
 const ES: Copy = Copy {
@@ -312,6 +324,8 @@ const ES: Copy = Copy {
     driving: "controlando {name}",
     driven: "controlado",
     peers: "{n} conectados",
+    tasks: "Tareas en curso",
+    no_tasks: "Sin tareas",
 };
 
 const FR: Copy = Copy {
@@ -354,6 +368,8 @@ const FR: Copy = Copy {
     driving: "contrôle {name}",
     driven: "contrôlé",
     peers: "{n} connectés",
+    tasks: "Tâches en cours",
+    no_tasks: "Aucune tâche",
 };
 
 const DE: Copy = Copy {
@@ -396,6 +412,8 @@ const DE: Copy = Copy {
     driving: "steuert {name}",
     driven: "wird gesteuert",
     peers: "{n} verbunden",
+    tasks: "Laufende Aufgaben",
+    no_tasks: "Keine Aufgaben",
 };
 
 const PT: Copy = Copy {
@@ -438,6 +456,8 @@ const PT: Copy = Copy {
     driving: "controlando {name}",
     driven: "controlado",
     peers: "{n} conectados",
+    tasks: "Tarefas em andamento",
+    no_tasks: "Nenhuma tarefa",
 };
 
 const RU: Copy = Copy {
@@ -480,6 +500,8 @@ const RU: Copy = Copy {
     driving: "управление {name}",
     driven: "под управлением",
     peers: "подключено {n}",
+    tasks: "Текущие задачи",
+    no_tasks: "Нет задач",
 };
 
 const AR: Copy = Copy {
@@ -522,6 +544,8 @@ const AR: Copy = Copy {
     driving: "التحكم في {name}",
     driven: "يتم التحكم",
     peers: "متصل {n}",
+    tasks: "المهام الجارية",
+    no_tasks: "لا توجد مهام",
 };
 
 const HI: Copy = Copy {
@@ -564,6 +588,8 @@ const HI: Copy = Copy {
     driving: "{name} चला रहे हैं",
     driven: "चलाया जा रहा है",
     peers: "{n} जुड़े",
+    tasks: "चल रहे कार्य",
+    no_tasks: "कोई कार्य नहीं",
 };
 
 pub fn normalize(code: &str) -> &'static str {
@@ -629,6 +655,8 @@ pub fn tr(lang: &str, key: &str) -> &'static str {
         "driving" => row.driving,
         "driven" => row.driven,
         "peers" => row.peers,
+        "tasks" => row.tasks,
+        "no-tasks" => row.no_tasks,
         _ => "",
     }
 }

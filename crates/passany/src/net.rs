@@ -314,6 +314,13 @@ pub async fn run(
             _ = tick.tick() => {
                 reap_dead(&mut control, &mut peers, &mut by_fp, &mut greeted, &apply_tx, &mut highlight_until);
                 retry_offers(&mut pending_offers, &peers, &mut control, &mut pair);
+                if probe::enabled() {
+                    let t = probe::now();
+                    for conn in peers.values() {
+                        let _ = passany_core::send_dgram(conn, &Msg::Ping { t, dgram: true });
+                        send_ordered(conn, Msg::Ping { t, dgram: false });
+                    }
+                }
                 if XFER_FAILED.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     pair.say_for("err-transfer", Duration::from_secs(10));
                 }
@@ -654,6 +661,15 @@ async fn on_peer(
             }
         }
         _ if !trusted => {}
+        Msg::Ping { t, dgram } => {
+            let pong = Msg::Pong { t, dgram };
+            if dgram {
+                let _ = passany_core::send_dgram(&conn, &pong);
+            } else {
+                send_ordered(&conn, pong);
+            }
+        }
+        Msg::Pong { t, dgram } => probe::record(t, dgram),
         Msg::Mouse(mouse) => {
             let actions = control.on_remote_mouse(&mouse);
             dispatch(control, actions, peers, apply_tx, highlight);
@@ -690,6 +706,7 @@ async fn on_peer(
             let id = offer.id;
             let at = control.drop_point();
             pending_drops.insert(id, at);
+            crate::transfers::expect(&offer, &from);
             let actions = control.on_drag_offer(&from, offer);
             dispatch(control, actions, peers, apply_tx, highlight);
         }
@@ -698,17 +715,32 @@ async fn on_peer(
                 .get(&peer_fp(&conn).unwrap_or([0; 32]))
                 .cloned()
                 .unwrap_or_default();
+            crate::transfers::expect(&offer, &from);
             let actions = control.on_offer(&from, offer);
             dispatch(control, actions, peers, apply_tx, highlight);
         }
         Msg::FileAccept { id } => {
             if let Some(files) = control.take_outgoing(id) {
                 let conn = conn.clone();
+                let peer = by_fp
+                    .get(&peer_fp(&conn).unwrap_or([0; 32]))
+                    .cloned()
+                    .unwrap_or_default();
+                let total = files
+                    .iter()
+                    .filter_map(|(_, p)| std::fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .sum();
+                let name = crate::transfers::label(files.iter().map(|(rel, _)| rel.as_str()));
+                let done = crate::transfers::start(id, name, peer, true, total);
                 tokio::spawn(async move {
                     let sent = async {
                         let (mut send, _recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+                        // Keys and clicks are their own streams at priority 0; file data
+                        // only gets what they leave.
+                        let _ = send.set_priority(-1);
                         for (rel, path) in files {
-                            send_tree(&mut send, &path, &rel, id).await?;
+                            send_tree(&mut send, &path, &rel, id, &done).await?;
                         }
                         send.finish().map_err(|e| e.to_string())
                     };
@@ -716,6 +748,7 @@ async fn on_peer(
                         eprintln!("transfer {id:x}: {err}");
                         XFER_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
+                    crate::transfers::finish(id, true);
                 });
             }
         }
@@ -1219,6 +1252,7 @@ async fn send_tree(
     path: &Path,
     rel: &str,
     id: u64,
+    done: &std::sync::atomic::AtomicU64,
 ) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let path = path.to_path_buf();
@@ -1232,7 +1266,9 @@ async fn send_tree(
     while let Some(chunk) = rx.recv().await {
         let rel = chunk.rel.clone();
         let last = chunk.last;
+        let len = chunk.data.len() as u64;
         write_frame(send, &Msg::FileChunk(chunk)).await?;
+        done.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
         if last {
             let hash = worker
                 .await
@@ -1257,56 +1293,81 @@ async fn receive_files(
     recv: &mut passany_core::RecvStream,
     dir: &Path,
 ) -> Result<(u64, Vec<PathBuf>), String> {
+    // Disk writes and hashing run on a blocking thread so they never hold up
+    // the runtime that carries input. The small channel is the back-pressure:
+    // a slow disk slows this stream down, nothing else.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Msg>(8);
+    let dir = dir.to_path_buf();
+    let writer = tokio::task::spawn_blocking(move || write_files(rx, &dir));
+    while let Ok(msg) = passany_core::read_frame(recv).await {
+        if !matches!(msg, Msg::FileChunk(_) | Msg::FileDone { .. }) || tx.send(msg).await.is_err() {
+            break;
+        }
+    }
+    drop(tx);
+    writer.await.map_err(|e| e.to_string())?
+}
+
+fn write_files(
+    mut rx: tokio::sync::mpsc::Receiver<Msg>,
+    dir: &Path,
+) -> Result<(u64, Vec<PathBuf>), String> {
     let mut incoming = IncomingTransfer::new(dir);
-    let mut offer_started = false;
+    let mut progress: Option<std::sync::Arc<std::sync::atomic::AtomicU64>> = None;
     let mut pending: HashMap<String, [u8; 32]> = HashMap::new();
     let mut ready = Vec::new();
     let mut id = 0u64;
-    loop {
-        let msg = match passany_core::read_frame(recv).await {
-            Ok(msg) => msg,
-            Err(_) => break,
-        };
-        match msg {
-            Msg::FileChunk(chunk) => {
-                id = chunk.id;
-                if !offer_started {
-                    if chunk.id & DRAG_BIT != 0 {
-                        // Fresh folder per drag, so names don't collide with
-                        // older downloads and only this drop gets moved.
-                        incoming = IncomingTransfer::new(drop_dir(dir, chunk.id));
+    let result = (|| {
+        while let Some(msg) = rx.blocking_recv() {
+            match msg {
+                Msg::FileChunk(chunk) => {
+                    id = chunk.id;
+                    if progress.is_none() {
+                        if chunk.id & DRAG_BIT != 0 {
+                            // Fresh folder per drag, so names don't collide with
+                            // older downloads and only this drop gets moved.
+                            incoming = IncomingTransfer::new(drop_dir(dir, chunk.id));
+                        }
+                        incoming
+                            .begin(&passany_core::Offer {
+                                id: chunk.id,
+                                entries: vec![],
+                            })
+                            .map_err(|e| e.to_string())?;
+                        progress = Some(crate::transfers::begin_incoming(chunk.id));
                     }
-                    incoming
-                        .begin(&passany_core::Offer {
-                            id: chunk.id,
-                            entries: vec![],
-                        })
-                        .map_err(|e| e.to_string())?;
-                    offer_started = true;
+                    let len = chunk.data.len() as u64;
+                    let rel = chunk.rel.clone();
+                    if let Some(hash) = incoming.push(&chunk).map_err(|e| e.to_string())? {
+                        pending.insert(rel, hash);
+                    }
+                    if let Some(p) = &progress {
+                        p.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
-                let rel = chunk.rel.clone();
-                if let Some(hash) = incoming.push(&chunk).map_err(|e| e.to_string())? {
-                    pending.insert(rel, hash);
+                Msg::FileDone { rel, sha256, .. } => {
+                    let Some(path) = incoming.path_of(&rel).map(|p| p.to_path_buf()) else {
+                        continue;
+                    };
+                    let actual = pending
+                        .remove(&rel)
+                        .or_else(|| transfer::sha256_file(&path).ok());
+                    if actual == Some(sha256) {
+                        ready.push(path);
+                    } else {
+                        eprintln!("sha256 mismatch for {rel}");
+                        let _ = std::fs::remove_file(&path);
+                    }
                 }
+                _ => break,
             }
-            Msg::FileDone { rel, sha256, .. } => {
-                let Some(path) = incoming.path_of(&rel).map(|p| p.to_path_buf()) else {
-                    continue;
-                };
-                let actual = pending
-                    .remove(&rel)
-                    .or_else(|| transfer::sha256_file(&path).ok());
-                if actual == Some(sha256) {
-                    ready.push(path);
-                } else {
-                    eprintln!("sha256 mismatch for {rel}");
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-            _ => break,
         }
+        Ok::<(), String>(())
+    })();
+    if progress.is_some() {
+        crate::transfers::finish(id, false);
     }
-    Ok((id, ready))
+    result.map(|_| (id, ready))
 }
 
 /// High bit of a transfer id marks a cross-screen drag drop.
@@ -1957,5 +2018,62 @@ mod tests {
         assert!(!saved.contains("trust="), "nothing pinned");
         assert!(saved.contains("secret_key=") && !saved.contains("secret=pw"));
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+}
+
+/// Round-trip probe for measuring input latency, on when PASSANY_PING is set.
+/// Prints p50/p95/max every few seconds for both input paths.
+mod probe {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    static START: OnceLock<Instant> = OnceLock::new();
+    static SAMPLES: Mutex<(Vec<u64>, Vec<u64>, Option<Instant>)> =
+        Mutex::new((Vec::new(), Vec::new(), None));
+
+    pub fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("PASSANY_PING").is_some())
+    }
+
+    pub fn now() -> u64 {
+        START.get_or_init(Instant::now).elapsed().as_micros() as u64
+    }
+
+    pub fn record(t: u64, dgram: bool) {
+        if !enabled() {
+            return;
+        }
+        let rtt = now().saturating_sub(t);
+        let mut s = SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
+        if dgram {
+            s.1.push(rtt)
+        } else {
+            s.0.push(rtt)
+        }
+        let since = *s.2.get_or_insert_with(Instant::now);
+        if since.elapsed().as_secs() < 5 {
+            return;
+        }
+        let fmt = |v: &mut Vec<u64>| {
+            if v.is_empty() {
+                return "-".to_string();
+            }
+            v.sort_unstable();
+            let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
+            let out = format!(
+                "p50 {:.1} p95 {:.1} max {:.1} ms (n={})",
+                at(0.5),
+                at(0.95),
+                at(1.0),
+                v.len()
+            );
+            v.clear();
+            out
+        };
+        let stream = fmt(&mut s.0);
+        let dg = fmt(&mut s.1);
+        eprintln!("ping: stream {stream} | dgram {dg}");
+        s.2 = Some(Instant::now());
     }
 }

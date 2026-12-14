@@ -128,7 +128,9 @@ fn folder_of_items(el: &Owned) -> Option<PathBuf> {
 }
 
 /// Finder folder under a Cocoa point (skips windows whose target is unavailable).
-fn finder_folder_at(x: f32, y: f32) -> Option<PathBuf> {
+/// The front-most normal window under (x, y), as (owner pid, window number).
+/// CG and our drop point both use top-left global coordinates.
+fn window_at(x: f32, y: f32) -> Option<(i32, i64)> {
     let list = Owned::new(unsafe {
         CGWindowListCopyWindowInfo(
             CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
@@ -136,26 +138,16 @@ fn finder_folder_at(x: f32, y: f32) -> Option<PathBuf> {
         )
     })?;
     let n = unsafe { CFArrayGetCount(list.0) };
-    let h = unsafe { CGDisplayBounds(CGMainDisplayID()).size.height };
-    let qy = h - y as f64;
+    let (x, y) = (x as f64, y as f64);
     for i in 0..n {
         let info = unsafe { CFArrayGetValueAtIndex(list.0, i) };
-        if info.is_null() {
-            continue;
-        }
-        if dict_i64(info, "kCGWindowLayer").unwrap_or(-1) != 0 {
-            continue;
-        }
-        let Some(pid) = dict_i64(info, "kCGWindowOwnerPID") else {
-            continue;
-        };
-        if !pid_is_finder(pid as i32) {
+        if info.is_null() || dict_i64(info, "kCGWindowLayer").unwrap_or(-1) != 0 {
             continue;
         }
         let Some(b) = dict_ref(info, "kCGWindowBounds") else {
             continue;
         };
-        let (Some(l), Some(t), Some(w), Some(hh)) = (
+        let (Some(l), Some(t), Some(w), Some(h)) = (
             dict_f64(b, "X"),
             dict_f64(b, "Y"),
             dict_f64(b, "Width"),
@@ -163,14 +155,16 @@ fn finder_folder_at(x: f32, y: f32) -> Option<PathBuf> {
         ) else {
             continue;
         };
-        if !(l..=l + w).contains(&(x as f64)) || !(t..=t + hh).contains(&qy) {
-            continue;
-        }
-        if let Some(path) = dict_i64(info, "kCGWindowNumber").and_then(finder_target_id) {
-            return Some(path);
+        if (l..=l + w).contains(&x) && (t..=t + h).contains(&y) {
+            let pid = dict_i64(info, "kCGWindowOwnerPID")? as i32;
+            return Some((pid, dict_i64(info, "kCGWindowNumber")?));
         }
     }
     None
+}
+
+fn desktop_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Desktop"))
 }
 
 fn pid_is_finder(pid: i32) -> bool {
@@ -243,8 +237,15 @@ fn is_finder(el: &Owned) -> bool {
 
 /// Folder under cursor (empty Finder windows included).
 pub fn folder_under(x: f32, y: f32) -> Option<PathBuf> {
-    if let Some(path) = finder_folder_at(x, y) {
-        return Some(path);
+    match window_at(x, y) {
+        // Nothing but the desktop under the cursor.
+        None => return desktop_dir(),
+        Some((pid, number)) if pid_is_finder(pid) => {
+            if let Some(path) = finder_target_id(number) {
+                return Some(path);
+            }
+        }
+        _ => {}
     }
     let sys = Owned::new(unsafe { AXUIElementCreateSystemWide() })?;
     let mut hit: CFRef = ptr::null();
@@ -269,10 +270,11 @@ pub fn folder_under(x: f32, y: f32) -> Option<PathBuf> {
             .and_then(|v| string_of(&v))
             .unwrap_or_default();
         if role == "AXWindow" {
-            return folder_of_items(&hit).or_else(|| finder_folder_at(x, y));
+            return folder_of_items(&hit);
         }
         if role == "AXApplication" {
-            return finder_folder_at(x, y);
+            // Finder's desktop icons hang straight off the app element.
+            return desktop_dir();
         }
         cur = attr(&cur, "AXParent")?;
     }
@@ -282,32 +284,10 @@ pub fn folder_under(x: f32, y: f32) -> Option<PathBuf> {
 /// Move drop into folder_under, if any.
 pub fn place_drop(paths: &[PathBuf], x: f32, y: f32) {
     // Drops arrive in a per-drag folder inside the downloads folder; with no
-    // folder under the cursor they go to the downloads folder itself.
-    let stage = paths
-        .first()
-        .and_then(|p| p.parent())
-        .map(Path::to_path_buf);
-    let Some(dest) = folder_under(x, y).or_else(|| stage.as_ref()?.parent().map(Path::to_path_buf))
-    else {
-        return;
-    };
-    for path in paths {
-        if path.parent() == Some(dest.as_path()) {
-            continue;
-        }
-        let name = path.file_name().unwrap_or_default();
-        let target = passany_core::transfer::collision_name(&dest, &name.to_string_lossy());
-        if std::fs::rename(path, &target).is_err() {
-            eprintln!(
-                "drop: could not move {} to {}",
-                path.display(),
-                target.display()
-            );
-        }
-    }
-    if let Some(stage) = stage {
-        let _ = std::fs::remove_dir(stage);
-    }
+    // folder under the cursor they stay in the downloads folder.
+    let dest = folder_under(x, y);
+    eprintln!("drop: dest {dest:?} at ({x}, {y})");
+    passany_core::transfer::place_staged(paths, dest);
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -316,22 +296,6 @@ extern "C" {
     fn AXUIElementCopyElementAtPosition(app: CFRef, x: f32, y: f32, out: *mut CFRef) -> i32;
     fn AXUIElementCopyAttributeValue(el: CFRef, attr: CFRef, out: *mut CFRef) -> i32;
     fn AXUIElementGetPid(el: CFRef, pid: *mut i32) -> i32;
-}
-
-#[repr(C)]
-struct CGRect {
-    origin: CGPoint,
-    size: CGSize,
-}
-#[repr(C)]
-struct CGPoint {
-    x: f64,
-    y: f64,
-}
-#[repr(C)]
-struct CGSize {
-    width: f64,
-    height: f64,
 }
 
 const CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1;
@@ -343,8 +307,6 @@ const CF_NUMBER_FLOAT64_TYPE: i32 = 16;
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> CFRef;
-    fn CGMainDisplayID() -> u32;
-    fn CGDisplayBounds(id: u32) -> CGRect;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]

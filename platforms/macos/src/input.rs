@@ -814,7 +814,10 @@ impl Backend for Mac {
                     slot.wait()
                 });
             }
-            Apply::DropFiles { paths, x, y } => crate::drop::place_drop(&paths, x, y),
+            Apply::DropFiles { paths, x, y } => {
+                // Moving a big file across volumes takes a while; keep input flowing.
+                std::thread::spawn(move || crate::drop::place_drop(&paths, x, y));
+            }
         }
     }
 

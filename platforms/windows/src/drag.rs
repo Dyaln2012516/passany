@@ -253,6 +253,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 
 /// Folder under a screen point: the desktop, or an Explorer folder window
 /// (via IShellWindows; the first tab of that window). None = Downloads.
+/// The real desktop folder. People move it (here it lives on D:), so ask the
+/// shell instead of assuming %USERPROFILE%\\Desktop.
+fn desktop_dir() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let path = p.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(p.0 as *const _));
+            if path.is_some() {
+                return path;
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop"))
+}
+
 pub fn folder_under(x: i32, y: i32) -> Option<PathBuf> {
     unsafe {
         let hwnd = WindowFromPoint(POINT { x, y });
@@ -265,7 +282,7 @@ pub fn folder_under(x: i32, y: i32) -> Option<PathBuf> {
         let n = GetClassNameW(root, &mut class);
         let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
         if class == "WorkerW" || class == "Progman" {
-            return std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop"));
+            return desktop_dir();
         }
         if class != "CabinetWClass" {
             return None;
@@ -315,33 +332,10 @@ fn path_from_file_url(url: &str) -> Option<PathBuf> {
 /// Move received top-level items into the folder under the cursor, if any.
 pub fn place_drop(paths: &[PathBuf], x: f32, y: f32) {
     // Drops arrive in a per-drag folder inside the downloads folder; with no
-    // folder under the cursor they go to the downloads folder itself.
-    let stage = paths
-        .first()
-        .and_then(|p| p.parent())
-        .map(Path::to_path_buf);
-    let Some(dest) = folder_under(x.round() as i32, y.round() as i32)
-        .or_else(|| stage.as_ref()?.parent().map(Path::to_path_buf))
-    else {
-        return;
-    };
-    for path in paths {
-        if path.parent() == Some(dest.as_path()) {
-            continue;
-        }
-        let name = path.file_name().unwrap_or_default();
-        let target = passany_core::transfer::collision_name(&dest, &name.to_string_lossy());
-        if std::fs::rename(path, &target).is_err() {
-            eprintln!(
-                "drop: could not move {} to {}",
-                path.display(),
-                target.display()
-            );
-        }
-    }
-    if let Some(stage) = stage {
-        let _ = std::fs::remove_dir(stage);
-    }
+    // folder under the cursor they stay in the downloads folder.
+    let dest = folder_under(x.round() as i32, y.round() as i32);
+    eprintln!("drop: dest {dest:?} at ({x}, {y})");
+    passany_core::transfer::place_staged(paths, dest);
 }
 
 /// Where the left button went down: 1 = an Explorer folder window's item

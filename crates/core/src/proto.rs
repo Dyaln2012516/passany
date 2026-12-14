@@ -149,6 +149,16 @@ pub enum Msg {
         stamp: u64,
         items: Vec<(String, f32, f32)>,
     },
+    /// Latency probe. The peer echoes it as Pong over the same path
+    /// (dgram = mouse path, else the ordered stream keys use).
+    Ping {
+        t: u64,
+        dgram: bool,
+    },
+    Pong {
+        t: u64,
+        dgram: bool,
+    },
 }
 
 pub fn encode(msg: &Msg) -> Result<Vec<u8>, String> {

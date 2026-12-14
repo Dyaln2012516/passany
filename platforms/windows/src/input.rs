@@ -283,7 +283,20 @@ fn apply_os(cmd: Apply, formats: &Formats, slot: &Arc<PasteSlot>, paste_tx: &Sen
             let _ = (slot, paste_tx, formats);
             clipboard::arm_hdrop(id);
         }
-        Apply::DropFiles { paths, x, y } => crate::drag::place_drop(&paths, x, y),
+        Apply::DropFiles { paths, x, y } => {
+            // A copy to another drive can take a while; the hook thread must
+            // keep pumping or Windows starts dropping our hooks.
+            std::thread::spawn(move || {
+                use windows::Win32::System::Com::{
+                    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+                };
+                let inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+                crate::drag::place_drop(&paths, x, y);
+                if inited {
+                    unsafe { CoUninitialize() };
+                }
+            });
+        }
         other => apply_input(other),
     }
 }

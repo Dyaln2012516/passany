@@ -8,6 +8,7 @@ mod autostart;
 mod config;
 mod i18n;
 mod net;
+mod transfers;
 
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -364,6 +365,36 @@ fn main() {
             w.set_min_inner_size(Some(LogicalSize::new(560.0 - ui.get_chrome_w() as f64, h)))
         });
     }
+    // Blink a red dot on the tray icon and refresh the task list while files move.
+    let tray_timer = Timer::default();
+    {
+        let tray = tray.as_weak();
+        let mut blink = false;
+        let mut shown = 0usize;
+        tray_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+            let Some(tray) = tray.upgrade() else {
+                return;
+            };
+            let tasks = transfers::lines();
+            if !tasks.is_empty() || shown != 0 {
+                let items: Vec<slint::SharedString> = tasks.iter().map(|t| t.into()).collect();
+                tray.set_tasks(Rc::new(slint::VecModel::from(items)).into());
+            }
+            let was_on = blink;
+            blink = !tasks.is_empty() && !blink;
+            let mono = cfg!(target_os = "macos");
+            if blink {
+                tray.set_tray_image(tray_icon_dot(mono, mono && passany_macos_dark()));
+                #[cfg(target_os = "macos")]
+                passany_macos::set_tray_template(false);
+            } else if was_on {
+                tray.set_tray_image(tray_icon(mono));
+                #[cfg(target_os = "macos")]
+                passany_macos::set_tray_template(true);
+            }
+            shown = tasks.len();
+        });
+    }
     #[cfg(target_os = "macos")]
     {
         // The status item exists once the loop runs; mark it a template image then.
@@ -378,6 +409,14 @@ fn main() {
     }
     #[cfg(not(target_os = "macos"))]
     slint::run_event_loop_until_quit().expect("event loop");
+    drop(tray_timer);
+}
+
+fn passany_macos_dark() -> bool {
+    #[cfg(target_os = "macos")]
+    return passany_macos::menu_bar_dark();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 fn apply_strings(ui: &MainWindow, tray: &AppTray, lang: &str) {
@@ -402,6 +441,8 @@ fn apply_strings(ui: &MainWindow, tray: &AppTray, lang: &str) {
     tray.set_txt_resume(t("resume"));
     tray.set_txt_autostart(t("autostart"));
     tray.set_txt_quit(t("quit"));
+    tray.set_txt_tasks(t("tasks"));
+    tray.set_txt_no_tasks(t("no-tasks"));
     LANG.with(|l| *l.borrow_mut() = lang.to_string());
     REFRESH.with(|r| r.borrow().as_ref().map(|f| f()));
 }
@@ -472,6 +513,39 @@ fn bmp(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 
 /// mono: black glyph on transparent (macOS template image); else the colored app icon.
 fn tray_icon(mono: bool) -> slint::Image {
+    slint::Image::from_rgba8(tray_pixels(mono))
+}
+
+/// The tray icon with a red dot in the corner, shown while files move.
+/// white: draw the mono glyph white, for a dark menu bar.
+fn tray_icon_dot(mono: bool, white: bool) -> slint::Image {
+    let mut pixels = tray_pixels(mono);
+    let n = pixels.width() as usize;
+    for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
+        if mono && white {
+            p.r = 255;
+            p.g = 255;
+            p.b = 255;
+        }
+        let dx = (i % n) as f32 + 0.5 - 25.0;
+        let dy = (i / n) as f32 + 0.5 - 25.0;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d <= 6.0 {
+            let k = (6.0 - d).clamp(0.0, 1.0);
+            let blend = |c: u8, to: u8| (c as f32 * (1.0 - k) + to as f32 * k) as u8;
+            p.r = blend(p.r, 240);
+            p.g = blend(p.g, 50);
+            p.b = blend(p.b, 45);
+            p.a = p.a.max((k * 255.0) as u8);
+        } else if d <= 7.5 {
+            // Clear ring so the dot reads against the glyph.
+            p.a = 0;
+        }
+    }
+    slint::Image::from_rgba8(pixels)
+}
+
+fn tray_pixels(mono: bool) -> SharedPixelBuffer<Rgba8Pixel> {
     // Same geometry as assets/icon.svg, rasterized at 32×32.
     const N: u32 = 32;
     const S: u32 = 4;
@@ -506,7 +580,7 @@ fn tray_icon(mono: bool) -> slint::Image {
             a: (a / k) as u8,
         };
     }
-    slint::Image::from_rgba8(pixels)
+    pixels
 }
 
 fn mono_sample(px: f32, py: f32) -> (u8, u8, u8, u8) {
