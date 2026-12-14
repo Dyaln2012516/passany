@@ -6,7 +6,7 @@
 //! Windows -> Mac file drag: an invisible OLE drop target at the screen edge
 //! learns which files Explorer is dragging, and where a drop lands on Windows.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 

@@ -237,6 +237,14 @@ fn transport() -> Arc<quinn::TransportConfig> {
         t.max_idle_timeout(Some(idle));
     }
     t.keep_alive_interval(Some(Duration::from_secs(2)));
+    // Cap what one stream may have in flight. A file stream would otherwise
+    // fill the router/Wi-Fi queue and every mouse datagram waits behind it.
+    // Input messages are tiny, so only bulk streams feel this.
+    let window = std::env::var("PASSANY_STREAM_WINDOW")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(128 * 1024u32);
+    t.stream_receive_window(window.into());
     Arc::new(t)
 }
 
