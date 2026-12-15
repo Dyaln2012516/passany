@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Once, RwLock};
 use std::time::Duration;
 
-use crate::proto::{decode, encode, Msg};
+use crate::proto::{decode, encode, encode_cached, Msg};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::DigitallySignedStruct;
 use sha2::{Digest, Sha256};
@@ -230,7 +230,10 @@ impl rustls::server::danger::ClientCertVerifier for PinVerifier {
 
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
-    t.datagram_receive_buffer_size(Some(256 * 1024));
+    // Mouse/key datagrams are tiny but bursty; a larger send buffer avoids
+    // ExtremelyLimited drops under Wi-Fi spikes (absolute coords recover next packet).
+    t.datagram_receive_buffer_size(Some(512 * 1024));
+    t.datagram_send_buffer_size(512 * 1024);
     t.max_concurrent_uni_streams(64u32.into());
     t.max_concurrent_bidi_streams(8u32.into());
     if let Ok(idle) = Duration::from_secs(4).try_into() {
@@ -371,7 +374,7 @@ pub async fn recv_msg(conn: &quinn::Connection) -> Result<Msg, String> {
 }
 
 pub fn send_dgram(conn: &quinn::Connection, msg: &Msg) -> Result<(), String> {
-    conn.send_datagram(encode(msg)?.into())
+    conn.send_datagram(encode_cached(msg)?.into())
         .map_err(|e| e.to_string())
 }
 
@@ -468,13 +471,30 @@ mod tests {
             y: 20.0,
             buttons: 0,
             wheel: 0,
+            wheel_h: 0,
         });
+        // Warm one round-trip then time many datagram encode/send/recv/decode cycles.
         send_dgram(&client, &mouse).unwrap();
         let got = timeout(Duration::from_secs(3), recv_dgram(&server))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(got, mouse);
+        let rounds = 2_000usize;
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            send_dgram(&client, &mouse).unwrap();
+            let got = timeout(Duration::from_secs(3), recv_dgram(&server))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(got, mouse);
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH quic_datagram_loopback {rounds}: {ms:.3}ms avg_us={:.1}",
+            ms * 1000.0 / rounds as f64
+        );
 
         let key = Msg::Key(KeyEv {
             hid: 4,

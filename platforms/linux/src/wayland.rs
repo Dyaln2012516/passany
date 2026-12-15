@@ -1,5 +1,5 @@
 // PassAny - https://github.com/Dyaln2012516/passany
-// Copyright 2026 猛码 (mengma)
+// Copyright 2026 鐚涚爜 (mengma)
 // Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
 // SPDX-License-Identifier: Apache-2.0
 
@@ -121,12 +121,14 @@ fn worker(
                     y,
                     buttons: next,
                     wheel,
+                    wheel_h,
                 } => {
                     move_to(&rt, &mut injector, &mut uinput, &mut cursor, x, y);
                     sync_buttons(&rt, &mut injector, &mut uinput, &mut buttons, next);
                     if wheel != 0 {
                         scroll(&rt, &injector, &mut uinput, wheel);
                     }
+                    let _ = wheel_h;
                 }
                 Apply::Key { hid, down } => key_ev(&rt, &injector, &mut uinput, hid, down),
                 Apply::Clipboard(clip) => {
@@ -477,7 +479,7 @@ fn spawn_eis(stream: UnixStream, events: Sender<LocalEv>, park: Option<(f32, f32
                         }
                     }
                     EiEvent::ScrollDiscrete(ev) if ev.discrete_dy != 0 => {
-                        let _ = events.send(LocalEv::Wheel(ev.discrete_dy as i16));
+                        let _ = events.send(LocalEv::Wheel { dy: ev.discrete_dy as i16, dx: 0 });
                     }
                     _ => {}
                 }
@@ -515,3 +517,4 @@ fn crate_file_uri(line: &str) -> Option<std::path::PathBuf> {
     let rest = line.trim().strip_prefix("file://")?;
     Some(std::path::PathBuf::from(rest))
 }
+

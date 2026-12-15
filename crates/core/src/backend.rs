@@ -51,6 +51,7 @@ pub enum Apply {
         y: f32,
         buttons: u8,
         wheel: i16,
+        wheel_h: i16,
     },
     Key {
         hid: u16,
@@ -89,7 +90,8 @@ pub enum LocalEv {
         button: u8,
         down: bool,
     },
-    Wheel(i16),
+    /// Vertical and horizontal wheel deltas (Windows WHEEL_DELTA units).
+    Wheel { dy: i16, dx: i16 },
     Key {
         hid: u16,
         down: bool,

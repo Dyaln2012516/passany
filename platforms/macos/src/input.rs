@@ -47,6 +47,16 @@ static NEED_PIN: AtomicBool = AtomicBool::new(false);
 static DRAG_BASE: AtomicI64 = AtomicI64::new(0);
 /// Left button down as seen by our Session tap (Logi/virtual HID may not update CGEventSourceButtonState).
 static TAP_LEFT_DOWN: AtomicBool = AtomicBool::new(false);
+/// Last remote Apply::Mouse / Key (ms). While fresh, poll skips pasteboard IPC under the backend lock.
+static REMOTE_ACTIVE_MS: AtomicI64 = AtomicI64::new(0);
+/// Cached file paths while a local Finder drag is in progress.
+static DRAG_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Click-count state for injected mouse downs/ups (macOS double/triple click).
+static CLICK_LAST_MS: AtomicI64 = AtomicI64::new(0);
+static CLICK_LAST_X: AtomicI64 = AtomicI64::new(0);
+static CLICK_LAST_Y: AtomicI64 = AtomicI64::new(0);
+static CLICK_COUNT: AtomicI64 = AtomicI64::new(0);
+static CLICK_BUTTON: AtomicI64 = AtomicI64::new(-1);
 
 pub struct Host {
     pub backend: Box<dyn Backend>,
@@ -64,6 +74,7 @@ pub struct Mac {
     paste_tx: Sender<u64>,
     paste_slot: Arc<PasteSlot>,
     last_board: Instant,
+    last_relief: Instant,
     board_count: i64,
     pending_drag: Option<Vec<std::path::PathBuf>>,
 }
@@ -88,6 +99,7 @@ pub fn open() -> Host {
         last_board: Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now),
+        last_relief: Instant::now(),
         board_count: -1,
         pending_drag: None,
     };
@@ -289,10 +301,21 @@ fn run_tap(tx: Sender<LocalEv>) {
                 TAP_LEFT_DOWN.store(true, Ordering::SeqCst);
                 if !CAPTURE.load(Ordering::Relaxed) {
                     DRAG_BASE.store(pasteboard::drag_count(), Ordering::SeqCst);
+                    if let Ok(mut slot) = DRAG_PATHS.lock() {
+                        slot.clear();
+                    }
                 }
             }
             if matches!(kind, CGEventType::LeftMouseUp) {
                 TAP_LEFT_DOWN.store(false, Ordering::SeqCst);
+                if !CAPTURE.load(Ordering::Relaxed) {
+                    if let Ok(mut slot) = DRAG_PATHS.lock() {
+                        slot.clear();
+                    }
+                }
+            }
+            if !CAPTURE.load(Ordering::Relaxed) && TAP_LEFT_DOWN.load(Ordering::Relaxed) {
+                refresh_drag_cache();
             }
             if let Some(ev) = translate(kind, event) {
                 if let Err(ev) = passany_core::emit(ev) {
@@ -369,26 +392,49 @@ fn translate(kind: CGEventType, event: &CGEvent) -> Option<LocalEv> {
             button: 2,
             down: false,
         }),
-        CGEventType::OtherMouseDown => Some(LocalEv::Button {
-            button: 1,
-            down: true,
-        }),
-        CGEventType::OtherMouseUp => Some(LocalEv::Button {
-            button: 1,
-            down: false,
-        }),
+        CGEventType::OtherMouseDown => {
+            let button = other_button_bit(event);
+            Some(LocalEv::Button {
+                button,
+                down: true,
+            })
+        }
+        CGEventType::OtherMouseUp => {
+            let button = other_button_bit(event);
+            Some(LocalEv::Button {
+                button,
+                down: false,
+            })
+        }
         CGEventType::ScrollWheel => {
-            let line = event.get_integer_value_field(
+            let line_y = event.get_integer_value_field(
                 core_graphics::event::EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
             );
-            let dy = if line != 0 {
-                line * 120
+            let dy = if line_y != 0 {
+                line_y * 120
             } else {
                 event.get_integer_value_field(
                     core_graphics::event::EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
                 )
             };
-            Some(LocalEv::Wheel(dy as i16))
+            let line_x = event.get_integer_value_field(
+                core_graphics::event::EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2,
+            );
+            let dx = if line_x != 0 {
+                line_x * 120
+            } else {
+                event.get_integer_value_field(
+                    core_graphics::event::EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
+                )
+            };
+            if dy == 0 && dx == 0 {
+                None
+            } else {
+                Some(LocalEv::Wheel {
+                    dy: dy as i16,
+                    dx: dx as i16,
+                })
+            }
         }
         CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
             let code = event
@@ -456,11 +502,49 @@ extern "C" fn restore_cursor_at_exit() {
 /// pasteboard changed since it went down.
 fn active_file_drag() -> Option<Vec<std::path::PathBuf>> {
     let held = unsafe { CGEventSourceButtonState(0, 0) } || TAP_LEFT_DOWN.load(Ordering::Relaxed);
-    if !held || pasteboard::drag_count() == DRAG_BASE.load(Ordering::SeqCst) {
+    if !held {
+        return None;
+    }
+    refresh_drag_cache();
+    let cached = DRAG_PATHS
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !cached.is_empty() {
+        return Some(cached);
+    }
+    if pasteboard::drag_count() == DRAG_BASE.load(Ordering::SeqCst) {
         return None;
     }
     let paths = pasteboard::drag_files();
     (!paths.is_empty()).then_some(paths)
+}
+
+fn refresh_drag_cache() {
+    if pasteboard::drag_count() == DRAG_BASE.load(Ordering::SeqCst) {
+        return;
+    }
+    let paths = pasteboard::drag_files();
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = DRAG_PATHS.lock() {
+        *slot = paths;
+    }
+}
+
+/// Map CG button number (2=middle, 3=button4, 4=button5) to our bit index.
+fn other_button_bit(event: &CGEvent) -> u8 {
+    let n = event.get_integer_value_field(
+        core_graphics::event::EventField::MOUSE_EVENT_BUTTON_NUMBER,
+    );
+    match n {
+        2 => 1, // middle
+        3 => 3, // X1 / Back
+        4 => 4, // X2 / Forward
+        _ => 1,
+    }
 }
 
 fn reenable_tap() {
@@ -618,11 +702,35 @@ fn tag(event: &CGEvent) {
 
 static REMOTE_FLAGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// CGEventSourceCreate is relatively heavy; clone (CFRetain) a per-thread source instead.
+fn event_source() -> Option<CGEventSource> {
+    thread_local! {
+        static SOURCE: std::cell::RefCell<Option<CGEventSource>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    SOURCE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok();
+        }
+        slot.as_ref().map(Clone::clone)
+    })
+}
+
+fn note_remote_activity() {
+    REMOTE_ACTIVE_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+fn remote_recent() -> bool {
+    let last = REMOTE_ACTIVE_MS.load(Ordering::Relaxed);
+    last > 0 && now_ms().saturating_sub(last) < 150
+}
+
 fn post_key(hid: u16, down: bool) {
     let Some(code) = mac_from_hid(hid) else {
         return;
     };
-    let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
+    let Some(source) = event_source() else {
         return;
     };
     let Ok(event) = CGEvent::new_keyboard_event(source, code, down) else {
@@ -661,45 +769,67 @@ fn drag_event(motion: DragMotion) -> (CGEventType, CGMouseButton) {
     }
 }
 
-fn button_event(bit: u8, down: bool) -> (CGEventType, CGMouseButton) {
+fn button_event(bit: u8, down: bool) -> (CGEventType, CGMouseButton, i64) {
     match (bit, down) {
-        (0, true) => (CGEventType::LeftMouseDown, CGMouseButton::Left),
-        (0, false) => (CGEventType::LeftMouseUp, CGMouseButton::Left),
-        (2, true) => (CGEventType::RightMouseDown, CGMouseButton::Right),
-        (2, false) => (CGEventType::RightMouseUp, CGMouseButton::Right),
-        (_, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center),
-        (_, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center),
+        (0, true) => (CGEventType::LeftMouseDown, CGMouseButton::Left, 0),
+        (0, false) => (CGEventType::LeftMouseUp, CGMouseButton::Left, 0),
+        (2, true) => (CGEventType::RightMouseDown, CGMouseButton::Right, 1),
+        (2, false) => (CGEventType::RightMouseUp, CGMouseButton::Right, 1),
+        (1, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center, 2),
+        (1, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center, 2),
+        (3, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center, 3),
+        (3, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center, 3),
+        (4, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center, 4),
+        (4, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center, 4),
+        (_, true) => (CGEventType::OtherMouseDown, CGMouseButton::Center, 2),
+        (_, false) => (CGEventType::OtherMouseUp, CGMouseButton::Center, 2),
     }
 }
 
-fn post_scroll(delta: i64) {
-    let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
+fn post_scroll(delta: i64, horizontal: bool) {
+    let Some(source) = event_source() else {
         return;
+    };
+    let (wheel1, wheel2) = if horizontal {
+        (0, delta as i32)
+    } else {
+        (delta as i32, 0)
     };
     let Ok(event) = CGEvent::new_scroll_event(
         source,
         core_graphics::event::ScrollEventUnit::PIXEL,
-        1,
-        delta as i32,
-        0,
+        if horizontal { 2 } else { 1 },
+        wheel1,
+        wheel2,
         0,
     ) else {
         return;
     };
-    event.set_integer_value_field(
-        core_graphics::event::EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
-        delta,
-    );
-    event.set_integer_value_field(
-        core_graphics::event::EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
-        delta,
-    );
+    if horizontal {
+        event.set_integer_value_field(
+            core_graphics::event::EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2,
+            delta,
+        );
+        event.set_integer_value_field(
+            core_graphics::event::EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
+            delta,
+        );
+    } else {
+        event.set_integer_value_field(
+            core_graphics::event::EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
+            delta,
+        );
+        event.set_integer_value_field(
+            core_graphics::event::EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
+            delta,
+        );
+    }
     tag(&event);
     event.post(CGEventTapLocation::HID);
 }
 
-fn post_mouse(x: f32, y: f32, kind: CGEventType, button: CGMouseButton) {
-    let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
+fn post_mouse(x: f32, y: f32, kind: CGEventType, button: CGMouseButton, button_number: i64) {
+    let Some(source) = event_source() else {
         return;
     };
     let Ok(event) =
@@ -707,8 +837,109 @@ fn post_mouse(x: f32, y: f32, kind: CGEventType, button: CGMouseButton) {
     else {
         return;
     };
+    if matches!(
+        kind,
+        CGEventType::OtherMouseDown | CGEventType::OtherMouseUp | CGEventType::OtherMouseDragged
+    ) {
+        event.set_integer_value_field(
+            core_graphics::event::EventField::MOUSE_EVENT_BUTTON_NUMBER,
+            button_number,
+        );
+    }
+    if matches!(
+        kind,
+        CGEventType::LeftMouseDown
+            | CGEventType::LeftMouseUp
+            | CGEventType::RightMouseDown
+            | CGEventType::RightMouseUp
+            | CGEventType::OtherMouseDown
+            | CGEventType::OtherMouseUp
+    ) {
+        let click = click_state_for(kind, button_number, x, y);
+        event.set_integer_value_field(
+            core_graphics::event::EventField::MOUSE_EVENT_CLICK_STATE,
+            click,
+        );
+    }
     tag(&event);
     event.post(CGEventTapLocation::HID);
+}
+
+/// macOS double/triple-click: apps read kCGMouseEventClickState on down/up.
+fn click_state_for(kind: CGEventType, button_number: i64, x: f32, y: f32) -> i64 {
+    let is_down = matches!(
+        kind,
+        CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown
+    );
+    let is_up = matches!(
+        kind,
+        CGEventType::LeftMouseUp | CGEventType::RightMouseUp | CGEventType::OtherMouseUp
+    );
+    if !is_down && !is_up {
+        return 1;
+    }
+    if is_up {
+        if CLICK_BUTTON.load(Ordering::Relaxed) == button_number {
+            return CLICK_COUNT.load(Ordering::Relaxed).max(1);
+        }
+        return 1;
+    }
+    click_count_on_down(now_ms(), button_number, x, y)
+}
+
+/// Pure click-count update used by injection (and unit tests).
+fn click_count_on_down(now: i64, button_number: i64, x: f32, y: f32) -> i64 {
+    let last_ms = CLICK_LAST_MS.load(Ordering::Relaxed);
+    let last_x = CLICK_LAST_X.load(Ordering::Relaxed) as f32;
+    let last_y = CLICK_LAST_Y.load(Ordering::Relaxed) as f32;
+    let last_button = CLICK_BUTTON.load(Ordering::Relaxed);
+    let within_time = last_ms > 0 && now.saturating_sub(last_ms) <= 500;
+    let within_pos = (x - last_x).abs() <= 4.0 && (y - last_y).abs() <= 4.0;
+    let count = if within_time && within_pos && last_button == button_number {
+        (CLICK_COUNT.load(Ordering::Relaxed) + 1).min(3)
+    } else {
+        1
+    };
+    CLICK_COUNT.store(count, Ordering::Relaxed);
+    CLICK_LAST_MS.store(now, Ordering::Relaxed);
+    CLICK_LAST_X.store(x as i64, Ordering::Relaxed);
+    CLICK_LAST_Y.store(y as i64, Ordering::Relaxed);
+    CLICK_BUTTON.store(button_number, Ordering::Relaxed);
+    count
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::{click_count_on_down, CLICK_BUTTON, CLICK_COUNT, CLICK_LAST_MS, CLICK_LAST_X, CLICK_LAST_Y};
+    use std::sync::atomic::Ordering;
+
+    fn reset() {
+        CLICK_LAST_MS.store(0, Ordering::Relaxed);
+        CLICK_LAST_X.store(0, Ordering::Relaxed);
+        CLICK_LAST_Y.store(0, Ordering::Relaxed);
+        CLICK_COUNT.store(0, Ordering::Relaxed);
+        CLICK_BUTTON.store(-1, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn double_and_triple_click_within_slop() {
+        reset();
+        assert_eq!(click_count_on_down(1000, 0, 10.0, 10.0), 1);
+        assert_eq!(click_count_on_down(1200, 0, 11.0, 10.0), 2);
+        assert_eq!(click_count_on_down(1400, 0, 12.0, 10.0), 3);
+        // fourth collapses to still 3 (cap)
+        assert_eq!(click_count_on_down(1600, 0, 12.0, 10.0), 3);
+    }
+
+    #[test]
+    fn far_or_slow_resets_to_single() {
+        reset();
+        assert_eq!(click_count_on_down(1000, 0, 10.0, 10.0), 1);
+        assert_eq!(click_count_on_down(2000, 0, 10.0, 10.0), 1); // >500ms
+        assert_eq!(click_count_on_down(2100, 0, 10.0, 10.0), 2);
+        assert_eq!(click_count_on_down(2200, 0, 40.0, 10.0), 1); // moved too far
+        assert_eq!(click_count_on_down(2300, 1, 40.0, 10.0), 1); // other button
+    }
 }
 
 impl Backend for Mac {
@@ -723,7 +954,10 @@ impl Backend for Mac {
         if CAPTURE.load(Ordering::Relaxed) {
             keep_held();
             repin();
-        } else if self.last_board.elapsed() >= Duration::from_secs(30) {
+        } else if self.last_relief.elapsed() >= Duration::from_secs(5) {
+            // last_board is refreshed every pasteboard poll (~400ms), so relief
+            // needs its own clock or it never runs while idle in the tray.
+            self.last_relief = Instant::now();
             unsafe {
                 malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
             }
@@ -739,7 +973,8 @@ impl Backend for Mac {
             out.push(ev);
         }
         // Pasteboard reads are ObjC IPC, too slow for every mouse poll.
-        if self.last_board.elapsed() >= Duration::from_millis(400) {
+        // Skip while a peer is actively injecting — apply shares this mutex.
+        if !remote_recent() && self.last_board.elapsed() >= Duration::from_millis(400) {
             self.last_board = Instant::now();
             // Only read the contents (maybe a big image) when they changed.
             let count = pasteboard::change_count();
@@ -767,7 +1002,17 @@ impl Backend for Mac {
                 let was = CAPTURE.swap(on, Ordering::SeqCst);
                 if on && !was {
                     if let Some(paths) = active_file_drag() {
-                        self.pending_drag = Some(paths);
+                        // Prefer the sink (same as Windows) so DragFiles beats
+                        // a synthetic mouse-up from cancelling Finder's drag.
+                        match passany_core::emit(LocalEv::DragFiles {
+                            paths: paths.clone(),
+                        }) {
+                            Ok(()) => {}
+                            Err(LocalEv::DragFiles { paths }) => {
+                                self.pending_drag = Some(paths);
+                            }
+                            Err(_) => self.pending_drag = Some(paths),
+                        }
                         passany_core::INPUT_WAKE.notify();
                         // Cancel the local Finder drag. Its mouse-up is
                         // swallowed while captured, so it would hang, or drop
@@ -794,27 +1039,41 @@ impl Backend for Mac {
                 y,
                 buttons,
                 wheel,
+                wheel_h,
             } => {
-                for step in passany_core::mouse::mouse_steps(self.buttons, buttons, wheel) {
+                note_remote_activity();
+                let mut step_buf = [passany_core::mouse::MouseStep::Move(passany_core::mouse::DragMotion::MouseMoved); 12];
+                let n = passany_core::mouse::mouse_steps_fill(self.buttons, buttons, wheel, wheel_h, &mut step_buf);
+                for &step in &step_buf[..n] {
                     match step {
                         MouseStep::Down(bit) => {
-                            let (kind, button) = button_event(bit, true);
-                            post_mouse(x, y, kind, button);
+                            let (kind, button, number) = button_event(bit, true);
+                            post_mouse(x, y, kind, button, number);
                         }
                         MouseStep::Up(bit) => {
-                            let (kind, button) = button_event(bit, false);
-                            post_mouse(x, y, kind, button);
+                            let (kind, button, number) = button_event(bit, false);
+                            post_mouse(x, y, kind, button, number);
                         }
                         MouseStep::Move(motion) => {
                             let (kind, button) = drag_event(motion);
-                            post_mouse(x, y, kind, button);
+                            let number = match motion {
+                                DragMotion::OtherMouseDragged => 2,
+                                DragMotion::RightMouseDragged => 1,
+                                _ => 0,
+                            };
+                            post_mouse(x, y, kind, button, number);
                         }
-                        MouseStep::Scroll { delta } => post_scroll(delta),
+                        MouseStep::Scroll { delta, horizontal } => {
+                            post_scroll(delta, horizontal)
+                        }
                     }
                 }
                 self.buttons = buttons;
             }
-            Apply::Key { hid, down } => post_key(hid, down),
+            Apply::Key { hid, down } => {
+                note_remote_activity();
+                post_key(hid, down);
+            }
             Apply::Clipboard(clip) => pasteboard::write(&clip),
             Apply::ArmFiles { id, names } => {
                 pasteboard::arm_files(id, &names);

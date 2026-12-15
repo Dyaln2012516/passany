@@ -21,11 +21,12 @@ mod tray;
 #[cfg(target_os = "macos")]
 pub use input::{nics, open, open_permission_settings, permission_status, Host};
 #[cfg(target_os = "macos")]
-pub use tray::{activate_app, mark_tray_template, menu_bar_dark, set_tray_template};
+pub use tray::{activate_app, become_accessory, mark_tray_template, menu_bar_dark, set_tray_template};
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{
-    activate_app, mark_tray_template, nics, open, open_permission_settings, permission_status, Host,
+    activate_app, become_accessory, mark_tray_template, nics, open, open_permission_settings,
+    permission_status, Host,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -71,6 +72,8 @@ mod stub {
     }
 
     pub fn activate_app() {}
+
+    pub fn become_accessory() {}
 
     pub fn mark_tray_template() {}
     pub fn set_tray_template(_on: bool) {}

@@ -71,6 +71,7 @@ fn main() {
     passany_core::set_sink(Box::new(move |ev| sink.send(ev).map_err(|e| e.0)));
     std::thread::Builder::new()
         .name("passany-input".into())
+        .stack_size(512 * 1024)
         .spawn(move || input_loop(backend, local_tx, apply_rx))
         .ok();
 
@@ -79,9 +80,11 @@ fn main() {
     let dir_net = dir.clone();
     std::thread::Builder::new()
         .name("passany-net".into())
+        .stack_size(512 * 1024)
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
+                .thread_stack_size(512 * 1024)
                 .enable_all()
                 .build()
                 .expect("runtime");
@@ -106,6 +109,9 @@ fn main() {
             ));
         })
         .ok();
+
+    #[cfg(target_os = "macos")]
+    passany_macos::become_accessory();
 
     let ui = MainWindow::new().expect("window");
     // Windows: 31px title bar + 1px bottom border, 1px side borders (visible frame).
@@ -199,6 +205,25 @@ fn main() {
         if let Some(w) = win.upgrade() {
             refresh_permissions(win.clone(), model_show.clone());
             let _ = w.show();
+            #[cfg(target_os = "windows")]
+            {
+                use slint::winit_030::winit::platform::windows::WindowExtWindows;
+                use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                use slint::winit_030::WinitWindowAccessor;
+                let mut hwnd = 0isize;
+                w.window().with_winit_window(|native| {
+                    native.set_skip_taskbar(true);
+                    if let Ok(handle) = native.window_handle() {
+                        if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                            hwnd = win.hwnd.get();
+                            passany_windows::skip_taskbar(hwnd);
+                        }
+                    }
+                });
+                if hwnd == 0 {
+                    passany_windows::skip_taskbar_this_process();
+                }
+            }
             #[cfg(target_os = "macos")]
             passany_macos::activate_app();
         }
@@ -223,8 +248,16 @@ fn main() {
     tray.on_quit_app(|| {
         let _ = slint::quit_event_loop();
     });
-    ui.window()
-        .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    ui.window().on_close_requested(|| {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            extern "C" {
+                fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+            }
+            let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
 
     let ui_timer = ui.as_weak();
     let tiles_timer = tiles.clone();
@@ -316,13 +349,64 @@ fn main() {
 
     refresh_permissions(ui.as_weak(), model.clone());
     ui.show().expect("show");
-    // Slint's min size isn't enforced by winit on Windows; set it directly.
+
+    #[cfg(target_os = "windows")]
+    let mut main_hwnd: isize = 0;
     {
         use slint::winit_030::{winit::dpi::LogicalSize, WinitWindowAccessor};
         let h = 346.0 - ui.get_chrome_h() as f64;
+        let chrome_w = ui.get_chrome_w() as f64;
         ui.window().with_winit_window(|w| {
-            w.set_min_inner_size(Some(LogicalSize::new(560.0 - ui.get_chrome_w() as f64, h)))
+            w.set_min_inner_size(Some(LogicalSize::new(560.0 - chrome_w, h)));
+            #[cfg(target_os = "windows")]
+            {
+                use slint::winit_030::winit::platform::windows::WindowExtWindows;
+                use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                w.set_skip_taskbar(true);
+                if let Ok(handle) = w.window_handle() {
+                    if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                        main_hwnd = win.hwnd.get();
+                        passany_windows::skip_taskbar(main_hwnd);
+                    }
+                }
+                if main_hwnd == 0 {
+                    passany_windows::skip_taskbar_this_process();
+                }
+            }
         });
+    }
+    #[cfg(target_os = "macos")]
+    let pressure_timer = Timer::default();
+    #[cfg(target_os = "macos")]
+    {
+        pressure_timer.start(TimerMode::SingleShot, Duration::from_millis(800), || {
+            unsafe {
+                extern "C" {
+                    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+                }
+                for _ in 0..3 {
+                    let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), usize::MAX);
+                }
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    let taskbar_timer = Timer::default();
+    #[cfg(target_os = "windows")]
+    {
+        // winit can restore APPWINDOW after the first style pass; hit it a few times.
+        let hwnd = main_hwnd;
+        taskbar_timer.start(
+            TimerMode::Repeated,
+            Duration::from_millis(150),
+            move || {
+                if hwnd != 0 {
+                    passany_windows::skip_taskbar(hwnd);
+                } else {
+                    passany_windows::skip_taskbar_this_process();
+                }
+            },
+        );
     }
     // Blink a red dot on the tray icon and refresh the task list while files move.
     let tray_timer = Timer::default();
@@ -368,6 +452,10 @@ fn main() {
     }
     #[cfg(not(target_os = "macos"))]
     slint::run_event_loop_until_quit().expect("event loop");
+    #[cfg(target_os = "macos")]
+    drop(pressure_timer);
+    #[cfg(target_os = "windows")]
+    drop(taskbar_timer);
     drop(tray_timer);
 }
 
@@ -412,6 +500,67 @@ thread_local! {
 }
 static KICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+
+/// Drain the apply queue and collapse consecutive absolute mouse samples (summing
+/// wheel). Keys and clipboard stay in order relative to mouse edges.
+fn drain_apply(rx: &std::sync::mpsc::Receiver<Apply>, first: Apply) -> Vec<Apply> {
+    let mut raw = vec![first];
+    while let Ok(cmd) = rx.try_recv() {
+        raw.push(cmd);
+    }
+    let mut out: Vec<Apply> = Vec::with_capacity(raw.len());
+    for cmd in raw {
+        match cmd {
+            Apply::Capture(false) => match out.last() {
+                Some(Apply::Capture(false) | Apply::Mouse { .. }) => {}
+                _ => out.push(Apply::Capture(false)),
+            },
+            Apply::Mouse {
+                x,
+                y,
+                buttons,
+                wheel,
+                wheel_h,
+            } => {
+                // Only collapse moves whose button state is unchanged. A press
+                // or release is carried by the buttons field, so replacing an
+                // earlier sample with different buttons would drop that click.
+                // Never replace Capture(false): that release still has to run.
+                let replace = match out.last() {
+                    Some(Apply::Mouse {
+                        buttons: prev_buttons,
+                        wheel: w1,
+                        wheel_h: h1,
+                        ..
+                    }) if *prev_buttons == buttons => {
+                        Some((w1.saturating_add(wheel), h1.saturating_add(wheel_h)))
+                    }
+                    _ => None,
+                };
+                if let Some((w, h)) = replace {
+                    *out.last_mut().unwrap() = Apply::Mouse {
+                        x,
+                        y,
+                        buttons,
+                        wheel: w,
+                        wheel_h: h,
+                    };
+                } else {
+                    out.push(Apply::Mouse {
+                        x,
+                        y,
+                        buttons,
+                        wheel,
+                        wheel_h,
+                    });
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn input_loop(
     backend: Box<dyn Backend>,
     local_tx: tokio::sync::mpsc::UnboundedSender<LocalEv>,
@@ -423,9 +572,14 @@ fn input_loop(
     let apply_backend = Arc::clone(&backend);
     std::thread::Builder::new()
         .name("passany-apply".into())
+        .stack_size(512 * 1024)
         .spawn(move || {
-            while let Ok(cmd) = apply_rx.recv() {
-                apply_backend.lock().expect("backend").apply(cmd);
+            while let Ok(first) = apply_rx.recv() {
+                let batch = drain_apply(&apply_rx, first);
+                let mut backend = apply_backend.lock().expect("backend");
+                for cmd in batch {
+                    backend.apply(cmd);
+                }
             }
         })
         .expect("passany-apply");
@@ -452,36 +606,63 @@ fn input_loop(
 
 /// mono: black glyph on transparent (macOS template image); else the colored app icon.
 fn tray_icon(mono: bool) -> slint::Image {
-    slint::Image::from_rgba8(tray_pixels(mono))
+    // Cache on the UI thread (slint::Image is not Sync, so no OnceLock).
+    thread_local! {
+        static MONO: std::cell::RefCell<Option<slint::Image>> = const { std::cell::RefCell::new(None) };
+        static COLOR: std::cell::RefCell<Option<slint::Image>> = const { std::cell::RefCell::new(None) };
+    }
+    let cell = if mono { &MONO } else { &COLOR };
+    cell.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(slint::Image::from_rgba8(tray_pixels(mono)));
+        }
+        slot.as_ref().unwrap().clone()
+    })
 }
 
-/// The tray icon with a red dot in the corner, shown while files move.
-/// white: draw the mono glyph white, for a dark menu bar.
 fn tray_icon_dot(mono: bool, white: bool) -> slint::Image {
-    let mut pixels = tray_pixels(mono);
-    let n = pixels.width() as usize;
-    for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
-        if mono && white {
-            p.r = 255;
-            p.g = 255;
-            p.b = 255;
-        }
-        let dx = (i % n) as f32 + 0.5 - 25.0;
-        let dy = (i / n) as f32 + 0.5 - 25.0;
-        let d = (dx * dx + dy * dy).sqrt();
-        if d <= 6.0 {
-            let k = (6.0 - d).clamp(0.0, 1.0);
-            let blend = |c: u8, to: u8| (c as f32 * (1.0 - k) + to as f32 * k) as u8;
-            p.r = blend(p.r, 240);
-            p.g = blend(p.g, 50);
-            p.b = blend(p.b, 45);
-            p.a = p.a.max((k * 255.0) as u8);
-        } else if d <= 7.5 {
-            // Clear ring so the dot reads against the glyph.
-            p.a = 0;
-        }
+    // Cache on the UI thread (slint::Image is not Sync).
+    thread_local! {
+        static MONO: std::cell::RefCell<Option<slint::Image>> = const { std::cell::RefCell::new(None) };
+        static MONO_WHITE: std::cell::RefCell<Option<slint::Image>> = const { std::cell::RefCell::new(None) };
+        static COLOR: std::cell::RefCell<Option<slint::Image>> = const { std::cell::RefCell::new(None) };
     }
-    slint::Image::from_rgba8(pixels)
+    let cell = match (mono, white) {
+        (true, true) => &MONO_WHITE,
+        (true, false) => &MONO,
+        (false, _) => &COLOR,
+    };
+    cell.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            let mut pixels = tray_pixels(mono);
+            let n = pixels.width() as usize;
+            for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
+                if mono && white {
+                    p.r = 255;
+                    p.g = 255;
+                    p.b = 255;
+                }
+                let dx = (i % n) as f32 + 0.5 - 25.0;
+                let dy = (i / n) as f32 + 0.5 - 25.0;
+                let d = (dx * dx + dy * dy).sqrt();
+                if d <= 6.0 {
+                    let k = (6.0 - d).clamp(0.0, 1.0);
+                    let blend = |c: u8, to: u8| (c as f32 * (1.0 - k) + to as f32 * k) as u8;
+                    p.r = blend(p.r, 240);
+                    p.g = blend(p.g, 50);
+                    p.b = blend(p.b, 45);
+                    p.a = p.a.max((k * 255.0) as u8);
+                } else if d <= 7.5 {
+                    // Clear ring so the dot reads against the glyph.
+                    p.a = 0;
+                }
+            }
+            *slot = Some(slint::Image::from_rgba8(pixels));
+        }
+        slot.as_ref().unwrap().clone()
+    })
 }
 
 fn tray_pixels(mono: bool) -> SharedPixelBuffer<Rgba8Pixel> {

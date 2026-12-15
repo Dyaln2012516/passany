@@ -261,7 +261,7 @@ impl Control {
             self.virt_screen = dest.index;
             self.virt_x = dest.width as f32 / 2.0;
             self.virt_y = dest.height as f32 / 2.0;
-            actions.push(Action::Send(device.to_string(), self.mouse_msg(0)));
+            actions.push(Action::Send(device.to_string(), self.mouse_msg(0, 0)));
             actions.push(Action::Send(
                 device.to_string(),
                 Msg::FocusJump {
@@ -313,7 +313,7 @@ impl Control {
                         // Dropped on the peer: offer the dragged files to it.
                         let offer = self.offer_drag(&peer, paths);
                         if !offer.is_empty() {
-                            let mut actions = vec![Action::Send(peer.clone(), self.mouse_msg(0))];
+                            let mut actions = vec![Action::Send(peer.clone(), self.mouse_msg(0, 0))];
                             actions.extend(offer);
                             return actions;
                         }
@@ -323,14 +323,14 @@ impl Control {
             }
         }
         match self.mode.clone() {
-            Mode::Driving(peer) => vec![Action::Send(peer, self.mouse_msg(0))],
+            Mode::Driving(peer) => vec![Action::Send(peer, self.mouse_msg(0, 0))],
             _ => Vec::new(),
         }
     }
 
-    pub fn on_wheel(&mut self, wheel: i16) -> Vec<Action> {
+    pub fn on_wheel(&mut self, dy: i16, dx: i16) -> Vec<Action> {
         match self.mode.clone() {
-            Mode::Driving(peer) => vec![Action::Send(peer, self.mouse_msg(wheel))],
+            Mode::Driving(peer) => vec![Action::Send(peer, self.mouse_msg(dy, dx))],
             _ => Vec::new(),
         }
     }
@@ -339,10 +339,16 @@ impl Control {
         if self.paused {
             return Vec::new();
         }
+        // Capture(false) only on enter: every move used to enqueue a second apply
+        // that contended with injection and cleared park atomics for nothing.
+        let entering = !matches!(self.mode, Mode::Driven);
         self.mode = Mode::Driven;
         self.driven_screen = mouse.screen;
         self.buttons = mouse.buttons;
-        let mut actions = vec![Action::Apply(Apply::Capture(false))];
+        let mut actions = Vec::with_capacity(2);
+        if entering {
+            actions.push(Action::Apply(Apply::Capture(false)));
+        }
         if let Some(screen) = self.local_screen(mouse.screen).cloned() {
             let x = screen.x as f32 + topology::denormalize(mouse.nx, screen.width as f32);
             let y = screen.y as f32 + topology::denormalize(mouse.ny, screen.height as f32);
@@ -352,6 +358,7 @@ impl Control {
                 y,
                 buttons: mouse.buttons,
                 wheel: mouse.wheel,
+                wheel_h: mouse.wheel_h,
             }));
         }
         actions
@@ -361,15 +368,18 @@ impl Control {
         if self.paused {
             return Vec::new();
         }
+        let entering = !matches!(self.mode, Mode::Driven);
         self.mode = Mode::Driven;
         self.in_pressed.set(ev.hid, ev.down);
-        vec![
-            Action::Apply(Apply::Capture(false)),
-            Action::Apply(Apply::Key {
-                hid: ev.hid,
-                down: ev.down,
-            }),
-        ]
+        let mut actions = Vec::with_capacity(2);
+        if entering {
+            actions.push(Action::Apply(Apply::Capture(false)));
+        }
+        actions.push(Action::Apply(Apply::Key {
+            hid: ev.hid,
+            down: ev.down,
+        }));
+        actions
     }
 
     pub fn on_release_all(&mut self) -> Vec<Action> {
@@ -384,9 +394,13 @@ impl Control {
         if device != self.local {
             return Vec::new();
         }
+        let entering = !matches!(self.mode, Mode::Driven);
         self.mode = Mode::Driven;
         self.driven_screen = screen;
-        let mut actions = vec![Action::Apply(Apply::Capture(false))];
+        let mut actions = Vec::with_capacity(3);
+        if entering {
+            actions.push(Action::Apply(Apply::Capture(false)));
+        }
         if let Some((x, y)) = self.center(&self.local.clone(), screen) {
             self.anchor = (x, y);
             actions.push(Action::Apply(Apply::Warp { x, y }));
@@ -395,6 +409,7 @@ impl Control {
                 y,
                 buttons: 0,
                 wheel: 0,
+                wheel_h: 0,
             }));
         }
         actions.push(Action::Highlight(self.local.clone(), screen));
@@ -451,7 +466,8 @@ impl Control {
             return self.offer_drag(&peer, paths);
         }
         self.drag = Some(paths);
-        Vec::new()
+        // Mask the left button on the peer now that we know this is a file drag.
+        vec![Action::Send(peer, self.mouse_msg(0, 0))]
     }
 
     fn offer_drag(&mut self, peer: &str, paths: Vec<PathBuf>) -> Vec<Action> {
@@ -568,6 +584,7 @@ impl Control {
                 y: py,
                 buttons: self.buttons,
                 wheel: 0,
+                wheel_h: 0,
             }),
         ));
         actions.push(Action::Highlight(next, dest.index));
@@ -603,13 +620,13 @@ impl Control {
             if self.edge_blocked() {
                 self.virt_x = self.virt_x.clamp(0.0, (w - 1.0).max(0.0));
                 self.virt_y = self.virt_y.clamp(0.0, (h - 1.0).max(0.0));
-                return vec![Action::Send(peer, self.mouse_msg(0))];
+                return vec![Action::Send(peer, self.mouse_msg(0, 0))];
             }
             let rx = self.virt_x.clamp(0.0, (w - 1.0).max(0.0));
             let ry = self.virt_y.clamp(0.0, (h - 1.0).max(0.0));
             return self.leave(peer, edge, &screen, rx, ry);
         }
-        vec![Action::Send(peer, self.mouse_msg(0))]
+        vec![Action::Send(peer, self.mouse_msg(0, 0))]
     }
 
     /// A person touched the machine that was being driven. Hand it back.
@@ -661,7 +678,7 @@ impl Control {
                     x: self.park.0,
                     y: self.park.1,
                 }),
-                Action::Send(from, self.mouse_msg(0)),
+                Action::Send(from, self.mouse_msg(0, 0)),
             ];
         };
         let mut actions = self.release_out();
@@ -721,6 +738,7 @@ impl Control {
                 y: py,
                 buttons: self.buttons,
                 wheel: 0,
+                wheel_h: 0,
             }),
         ));
         actions.push(Action::Highlight(next, dest.index));
@@ -755,7 +773,7 @@ impl Control {
             .collect()
     }
 
-    fn mouse_msg(&self, wheel: i16) -> Msg {
+    fn mouse_msg(&self, wheel: i16, wheel_h: i16) -> Msg {
         let (w, h) = self.virt_size();
         // While files are dragged across, the peer must not see a held left
         // button (it would start a rubber-band selection there).
@@ -772,6 +790,7 @@ impl Control {
             y: self.virt_y,
             buttons,
             wheel,
+            wheel_h,
         })
     }
 
@@ -1313,23 +1332,39 @@ mod tests {
             y: 0.0,
             buttons: 0,
             wheel: 0,
+                wheel_h: 0,
         };
         let actions = ctl.on_remote_mouse(&mouse);
-        assert!(captures(&actions, false));
+        assert!(captures(&actions, false), "first remote enter releases capture");
         assert!(!captures(&actions, true));
         assert!(matches!(ctl.mode, Mode::Driven));
+
+        // Follow-up packets must not enqueue Capture(false) again.
+        let actions = ctl.on_remote_mouse(&Mouse {
+            screen: 0,
+            nx: 0.6,
+            ny: 0.5,
+            x: 0.0,
+            y: 0.0,
+            buttons: 0,
+            wheel: 0,
+            wheel_h: 0,
+        });
+        assert!(!captures(&actions, false));
+        assert!(!captures(&actions, true));
+        assert!(actions.iter().any(|a| matches!(a, Action::Apply(Apply::Mouse { .. }))));
 
         let actions = ctl.on_remote_key(&KeyEv {
             hid: HID_A,
             down: true,
             mods: 0,
         });
-        assert!(captures(&actions, false));
+        assert!(!captures(&actions, false));
         assert!(!captures(&actions, true));
         assert!(!ctl.in_pressed.is_empty());
 
         let actions = ctl.on_focus_jump("a", 0);
-        assert!(captures(&actions, false));
+        assert!(!captures(&actions, false));
         assert!(!captures(&actions, true));
         assert!(matches!(ctl.mode, Mode::Driven));
     }
@@ -1351,6 +1386,7 @@ mod tests {
             y: 0.0,
             buttons: 0,
             wheel: 0,
+                wheel_h: 0,
         });
         assert!(ctl.on_motion(960.0, 540.0).is_empty());
         assert!(matches!(ctl.mode, Mode::Driven));
@@ -1376,6 +1412,7 @@ mod tests {
             y: 0.0,
             buttons: 0,
             wheel: 0,
+                wheel_h: 0,
         });
         ctl.on_button(0, true);
         assert!(matches!(ctl.mode, Mode::Local));
@@ -1418,6 +1455,7 @@ mod tests {
             y: 540.0,
             buttons: 0,
             wheel: 0,
+                wheel_h: 0,
         });
         assert_eq!(win.active_screen(), ("win".to_string(), 0));
         win.on_release_all();
@@ -1549,5 +1587,31 @@ mod tests {
             .expect("late drag offer");
         assert!(mac.take_outgoing(offer.id).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pointer_handling_throughput_excludes_process_startup() {
+        let mut mac = Control::new("mac", OsKind::Mac);
+        mac.set_local_screens(vec![screen(0, 1920, 1080)]);
+        mac.devices.push(Device {
+            name: "win".into(),
+            os: OsKind::Windows,
+            online: true,
+            screens: vec![screen(0, 1920, 1080)],
+        });
+        // Warm
+        for i in 0..1000 {
+            let _ = mac.on_pointer(100.0 + (i % 50) as f32, 100.0, Some((1.0, 0.0)));
+        }
+        let start = std::time::Instant::now();
+        let n = 200_000usize;
+        let mut actions = 0usize;
+        for i in 0..n {
+            let out = mac.on_pointer(100.0 + (i % 50) as f32, 100.0, Some((1.0, 0.0)));
+            actions += out.len();
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("BENCH control_on_pointer {n}: {ms:.3}ms actions={actions}");
+        assert!(ms < 5_000.0, "pointer handling too slow: {ms}ms");
     }
 }

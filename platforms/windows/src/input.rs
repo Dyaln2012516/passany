@@ -16,7 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, PeekMessageW,
@@ -24,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_MOUSEHWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use crate::clipboard::{self, Formats};
@@ -64,10 +65,6 @@ fn local_delta(x: i32, y: i32) -> Option<(f32, f32)> {
         y as f32 - last as u32 as i32 as f32,
     ))
 }
-/// Test hook PASSANY_ACCEPT_INJECTED=1: treat other programs' SendInput as
-/// real input, so a scripted drag can drive the hooks.
-static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
-
 pub struct Host {
     pub backend: Box<dyn Backend>,
     pub paste_rx: mpsc::Receiver<u64>,
@@ -88,10 +85,6 @@ pub fn open() -> Host {
     let (ev_tx, ev_rx) = mpsc::channel();
     let (cmd_tx, cmd_rx) = mpsc::channel();
     *EVENTS.lock().unwrap() = Some(ev_tx);
-    ACCEPT_INJECTED.store(
-        std::env::var_os("PASSANY_ACCEPT_INJECTED").is_some(),
-        Ordering::Relaxed,
-    );
     let slot2 = slot.clone();
     let (ready_tx, ready_rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -334,34 +327,42 @@ fn apply_input(cmd: Apply) {
             y,
             buttons,
             wheel,
+            wheel_h,
         } => {
             // Downs before the move, ups after it. Button events carry
             // absolute coordinates so they do not add a relative jump.
             let prev = BUTTONS.load(Ordering::Relaxed);
             let changed = prev ^ buttons;
             let place = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-            for (bit, down_flag) in [
-                (0u8, MOUSEEVENTF_LEFTDOWN),
-                (1, MOUSEEVENTF_MIDDLEDOWN),
-                (2, MOUSEEVENTF_RIGHTDOWN),
+            for (bit, down_flag, data) in [
+                (0u8, MOUSEEVENTF_LEFTDOWN, 0u32),
+                (1, MOUSEEVENTF_MIDDLEDOWN, 0),
+                (2, MOUSEEVENTF_RIGHTDOWN, 0),
+                (3, MOUSEEVENTF_XDOWN, 1u32), // XBUTTON1
+                (4, MOUSEEVENTF_XDOWN, 2u32), // XBUTTON2
             ] {
                 if changed & (1 << bit) != 0 && buttons & (1 << bit) != 0 {
-                    send_mouse(x, y, 0, down_flag | place);
+                    send_mouse(x, y, data, down_flag | place);
                 }
             }
             send_mouse(x, y, 0, place);
-            for (bit, up_flag) in [
-                (0u8, MOUSEEVENTF_LEFTUP),
-                (1, MOUSEEVENTF_MIDDLEUP),
-                (2, MOUSEEVENTF_RIGHTUP),
+            for (bit, up_flag, data) in [
+                (0u8, MOUSEEVENTF_LEFTUP, 0u32),
+                (1, MOUSEEVENTF_MIDDLEUP, 0),
+                (2, MOUSEEVENTF_RIGHTUP, 0),
+                (3, MOUSEEVENTF_XUP, 1u32), // XBUTTON1
+                (4, MOUSEEVENTF_XUP, 2u32), // XBUTTON2
             ] {
                 if changed & (1 << bit) != 0 && buttons & (1 << bit) == 0 {
-                    send_mouse(x, y, 0, up_flag | place);
+                    send_mouse(x, y, data, up_flag | place);
                 }
             }
             BUTTONS.store(buttons, Ordering::Relaxed);
             if wheel != 0 {
-                send_wheel(wheel);
+                send_wheel(wheel, false);
+            }
+            if wheel_h != 0 {
+                send_wheel(wheel_h, true);
             }
         }
         Apply::Key { hid, down } => {
@@ -379,21 +380,33 @@ fn hand_off_drag() {
     let Some(paths) = crate::drag::take_paths() else {
         return;
     };
-    crate::drag::hide();
+    // Keep the edge strip until cancel_explorer_drag finishes: Capture also
+    // warps the cursor to the park point (often the screen centre). A left-up
+    // there would drop onto the desktop unless we land on DROPEFFECT_NONE.
     eprintln!("drag: handing {} item(s) to the session", paths.len());
     push(LocalEv::DragFiles { paths });
     cancel_explorer_drag();
 }
 
-/// Escape ends Explorer's drag loop without a drop. Then, a moment later,
-/// release the left button for Windows itself: the hook swallowed the real
-/// release (it went to the peer), so Windows would think it is still held.
+/// Escape ends Explorer's drag loop without a drop. Then release the left
+/// button for Windows itself (the hook swallowed the real release). Do that
+/// over our edge IDropTarget so a leftover OLE drag cannot land on the
+/// desktop or another window under the park point.
 fn cancel_explorer_drag() {
     send_key(0x1B, true);
     send_key(0x1B, false);
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(150));
+        if let Some((x, y)) = crate::drag::ensure_reject_point() {
+            eprintln!("drag: reject left-up at {x},{y}");
+            unsafe {
+                let _ = SetCursorPos(x, y);
+            }
+            // Let OLE see DragEnter on our target before the button comes up.
+            std::thread::sleep(Duration::from_millis(40));
+        }
         send_mouse(0.0, 0.0, 0, MOUSEEVENTF_LEFTUP);
+        crate::drag::hide();
     });
 }
 
@@ -465,8 +478,13 @@ fn send_mouse(
     }
 }
 
-fn send_wheel(wheel: i16) {
-    send_mouse(0.0, 0.0, wheel as i32 as u32, MOUSEEVENTF_WHEEL);
+fn send_wheel(wheel: i16, horizontal: bool) {
+    let flags = if horizontal {
+        MOUSEEVENTF_HWHEEL
+    } else {
+        MOUSEEVENTF_WHEEL
+    };
+    send_mouse(0.0, 0.0, wheel as i32 as u32, flags);
 }
 
 fn virtual_screen() -> (i32, i32, i32, i32) {
@@ -483,9 +501,7 @@ fn virtual_screen() -> (i32, i32, i32, i32) {
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        if info.dwExtraInfo == PASSANY_EXTRA
-            || (info.flags.contains(LLKHF_INJECTED) && !ACCEPT_INJECTED.load(Ordering::Relaxed))
-        {
+        if info.dwExtraInfo == PASSANY_EXTRA || info.flags.contains(LLKHF_INJECTED) {
             return CallNextHookEx(key_hook_handle(), code, wparam, lparam);
         }
         let vk = info.vkCode as u16;
@@ -520,8 +536,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        let injected =
-            (info.flags & LLMHF_INJECTED) != 0 && !ACCEPT_INJECTED.load(Ordering::Relaxed);
+        let injected = (info.flags & LLMHF_INJECTED) != 0;
         if info.dwExtraInfo == PASSANY_EXTRA || injected {
             return CallNextHookEx(mouse_hook_handle(), code, wparam, lparam);
         }
@@ -578,9 +593,35 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 button: 2,
                 down: false,
             }),
+            x if x == WM_XBUTTONDOWN => {
+                let which = (info.mouseData >> 16) as u16;
+                let button = if which == 1 { 3 } else { 4 }; // XBUTTON1/XBUTTON2
+                push(LocalEv::Button {
+                    button,
+                    down: true,
+                });
+            }
+            x if x == WM_XBUTTONUP => {
+                let which = (info.mouseData >> 16) as u16;
+                let button = if which == 1 { 3 } else { 4 };
+                push(LocalEv::Button {
+                    button,
+                    down: false,
+                });
+            }
             x if x == WM_MOUSEWHEEL => {
                 let delta = (info.mouseData >> 16) as i16;
-                push(LocalEv::Wheel(delta));
+                push(LocalEv::Wheel {
+                    dy: delta,
+                    dx: 0,
+                });
+            }
+            x if x == WM_MOUSEHWHEEL => {
+                let delta = (info.mouseData >> 16) as i16;
+                push(LocalEv::Wheel {
+                    dy: 0,
+                    dx: delta,
+                });
             }
             _ => {}
         }

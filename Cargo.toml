@@ -63,6 +63,14 @@ opt-level = 3
 [profile.release.package.passany-core]
 opt-level = 3
 
+[profile.release.package.passany]
+opt-level = 3
+
+[profile.release.package.passany-macos]
+opt-level = 3
+
+[profile.release.package.passany-windows]
+opt-level = 3
 [profile.dev.package.argon2]
 opt-level = 3
 

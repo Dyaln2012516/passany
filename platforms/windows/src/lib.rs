@@ -22,12 +22,12 @@ mod keys;
 #[cfg(target_os = "windows")]
 pub use firewall::{open_permission_settings, permission_status};
 #[cfg(target_os = "windows")]
-pub use helper::relaunch_elevated;
+pub use helper::{relaunch_elevated, skip_taskbar, skip_taskbar_this_process};
 #[cfg(target_os = "windows")]
 pub use input::{nics, open, Host};
 
 #[cfg(not(target_os = "windows"))]
-pub use stub::{nics, open, open_permission_settings, permission_status, Host};
+pub use stub::{nics, open, open_permission_settings, permission_status, skip_taskbar, skip_taskbar_this_process, Host};
 
 #[cfg(not(target_os = "windows"))]
 mod stub {
@@ -80,4 +80,8 @@ mod stub {
     }
 
     pub fn open_permission_settings() {}
+
+    pub fn skip_taskbar(_hwnd: isize) {}
+
+    pub fn skip_taskbar_this_process() {}
 }

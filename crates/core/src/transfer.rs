@@ -516,4 +516,30 @@ mod tests {
         assert!(safe_rel("a/../../b").is_none());
         assert_eq!(safe_rel("a/b").unwrap(), PathBuf::from("a").join("b"));
     }
+
+    #[test]
+    fn file_chunk_build_throughput_excludes_process_startup() {
+        let payload = vec![0xABu8; crate::proto::CHUNK];
+        let start = std::time::Instant::now();
+        // Debug builds are slow on 64 KiB clones; keep the loop modest and
+        // only assert it finishes in a few minutes so release benches stay useful.
+        let n = 2_000usize;
+        let mut bytes = 0usize;
+        for i in 0..n {
+            let chunk = crate::proto::FileChunk {
+                id: 1,
+                rel: "bench.bin".into(),
+                offset: (i * payload.len()) as u64,
+                data: payload.clone(),
+                last: i + 1 == n,
+            };
+            let msg = crate::proto::Msg::FileChunk(chunk);
+            let encoded = crate::proto::encode(&msg).unwrap();
+            bytes += encoded.len();
+            let _ = crate::proto::decode(&encoded).unwrap();
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("BENCH file_chunk_encode_decode {n}: {ms:.3}ms bytes={bytes}");
+        assert!(ms < 180_000.0, "chunk bench too slow: {ms}ms");
+    }
 }

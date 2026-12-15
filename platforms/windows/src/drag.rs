@@ -38,6 +38,10 @@ pub const STRIP: i32 = 24;
 static EDGE: AtomicIsize = AtomicIsize::new(0);
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static PATHS: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
+/// Last edge strip we showed while a drag was near the border. Used to put
+/// the cursor back on our DROPEFFECT_NONE target when cancelling Explorer's
+/// drag after Capture warps the pointer to the park point (screen centre).
+static LAST_STRIP: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
 #[implement(IDropTarget)]
 struct EdgeTarget;
@@ -206,6 +210,9 @@ pub fn near_edge(x: i32, y: i32) {
     match strip_rect(x, y) {
         Some((l, t, w, h)) if !SHOWN.load(Ordering::Relaxed) => unsafe {
             SHOWN.store(true, Ordering::Relaxed);
+            if let Ok(mut last) = LAST_STRIP.lock() {
+                *last = Some((l, t, w, h));
+            }
             eprintln!("edge: strip shown at {l},{t} {w}x{h}");
             let _ = SetWindowPos(
                 hwnd,
@@ -230,6 +237,37 @@ pub fn hide() {
             }
         }
     }
+}
+
+/// Re-show the last edge strip (or the right-hand strip) and return a point
+/// on it. A left-up there hits our IDropTarget, which returns DROPEFFECT_NONE,
+/// so Explorer does not drop onto the desktop or another window under park.
+pub fn ensure_reject_point() -> Option<(i32, i32)> {
+    let hwnd = edge()?;
+    let (l, t, w, h) = LAST_STRIP
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(|| unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            (vx + vw - STRIP, vy, STRIP, vh)
+        });
+    unsafe {
+        SHOWN.store(true, Ordering::Relaxed);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            l,
+            t,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Some((l + w / 2, t + h / 2))
 }
 
 /// Files of the drag that touched the edge, if any. Clears them.

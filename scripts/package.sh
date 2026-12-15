@@ -39,8 +39,9 @@ tmp=$(mktemp -d)
 iconset="$tmp/PassAny.iconset"; mkdir "$iconset"
 for s in 16 32 128 256 512; do
   d=$((s*2))
-  magick -background none -density 1200 "$assets/icon.svg" -resize "$s"x"$s" "$iconset/icon_$s"x"$s.png"
-  magick -background none -density 1200 "$assets/icon.svg" -resize "$d"x"$d" "$iconset/icon_$s"x"$s@2x.png"
+  # icon-macos.svg keeps the standard transparent margin; icon.svg stays full-bleed for Windows.
+  magick -background none -density 1200 "$assets/icon-macos.svg" -resize "$s"x"$s" "$iconset/icon_$s"x"$s.png"
+  magick -background none -density 1200 "$assets/icon-macos.svg" -resize "$d"x"$d" "$iconset/icon_$s"x"$s@2x.png"
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/PassAny.icns"
 # A real identity keeps the designated requirement stable, so TCC grants

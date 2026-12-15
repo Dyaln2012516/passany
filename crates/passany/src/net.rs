@@ -159,25 +159,29 @@ pub async fn run(
     loop {
         tokio::select! {
             Some(ev) = local_rx.recv() => {
-                let actions = match ev {
-                    LocalEv::Motion { x, y, delta } => control.on_pointer(x, y, delta),
-                    LocalEv::Button { button, down } => {
-                        let actions = control.on_button(button, down);
-                        track_offers(&actions, &mut pending_offers);
-                        actions
-                    }
-                    LocalEv::Wheel(delta) => control.on_wheel(delta),
-                    LocalEv::Key { hid, down, mods } => control.on_key(hid, down, mods),
-                    LocalEv::Clipboard(clip) => control.on_local_clip(clip),
-                    LocalEv::Files(paths) => {
-                        let actions = control.on_local_files(&paths, rand_id());
-                        track_offers(&actions, &mut pending_offers);
-                        actions
-                    }
-                    LocalEv::DragFiles { paths } => control.on_drag_files(paths),
-                    LocalEv::Paste(id) => control.on_paste(id),
-                };
-                dispatch(&mut control, actions, &peers, &apply_tx, &mut highlight_until);
+                // Collapse consecutive Motion samples so Wi-Fi jitter cannot
+                // backlog hundreds of absolute positions on the peer.
+                for ev in drain_local(&mut local_rx, ev) {
+                    let actions = match ev {
+                        LocalEv::Motion { x, y, delta } => control.on_pointer(x, y, delta),
+                        LocalEv::Button { button, down } => {
+                            let actions = control.on_button(button, down);
+                            track_offers(&actions, &mut pending_offers);
+                            actions
+                        }
+                        LocalEv::Wheel { dy, dx } => control.on_wheel(dy, dx),
+                        LocalEv::Key { hid, down, mods } => control.on_key(hid, down, mods),
+                        LocalEv::Clipboard(clip) => control.on_local_clip(clip),
+                        LocalEv::Files(paths) => {
+                            let actions = control.on_local_files(&paths, rand_id());
+                            track_offers(&actions, &mut pending_offers);
+                            actions
+                        }
+                        LocalEv::DragFiles { paths } => control.on_drag_files(paths),
+                        LocalEv::Paste(id) => control.on_paste(id),
+                    };
+                    dispatch(&mut control, actions, &peers, &apply_tx, &mut highlight_until);
+                }
             }
             Some(cmd) = ui_rx.recv() => match cmd {
                 UiCmd::Connect(text) => {
@@ -946,6 +950,26 @@ fn deny(conn: &passany_core::Connection, reason: u8) {
         tokio::time::sleep(Duration::from_millis(500)).await;
         conn.close(0u32.into(), b"denied");
     });
+}
+
+
+/// Drain the local input channel and keep only the latest Motion in each run of
+/// consecutive moves. Buttons/keys/wheel stay in order at motion boundaries.
+fn drain_local(rx: &mut UnboundedReceiver<LocalEv>, first: LocalEv) -> Vec<LocalEv> {
+    let mut raw = vec![first];
+    while let Ok(ev) = rx.try_recv() {
+        raw.push(ev);
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for ev in raw {
+        match (out.last(), &ev) {
+            (Some(LocalEv::Motion { .. }), LocalEv::Motion { .. }) => {
+                *out.last_mut().unwrap() = ev;
+            }
+            _ => out.push(ev),
+        }
+    }
+    out
 }
 
 fn dispatch(

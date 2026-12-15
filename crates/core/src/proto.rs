@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub const PORT: u16 = 24800;
 pub const CHUNK: usize = 64 * 1024;
 
@@ -38,6 +38,8 @@ pub struct Mouse {
     pub y: f32,
     pub buttons: u8,
     pub wheel: i16,
+    /// Horizontal wheel (Windows WHEEL_DELTA units). Axis 2 / WM_MOUSEHWHEEL.
+    pub wheel_h: i16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -155,6 +157,88 @@ pub fn encode(msg: &Msg) -> Result<Vec<u8>, String> {
     postcard::to_allocvec(msg).map_err(|e| e.to_string())
 }
 
+/// Encode into a thread-local slice; mouse/key datagrams stay tiny (<=512).
+pub fn encode_cached(msg: &Msg) -> Result<Vec<u8>, String> {
+    thread_local! {
+        static BUF: std::cell::RefCell<[u8; 512]> = const { std::cell::RefCell::new([0u8; 512]) };
+    }
+    BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        let written = postcard::to_slice(msg, &mut *buf).map_err(|e| e.to_string())?;
+        Ok(written.to_vec())
+    })
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Msg, String> {
     postcard::from_bytes(bytes).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod proto_tests {
+    use super::*;
+
+    #[test]
+    fn version_is_three_and_mouse_side_hwheel_roundtrip() {
+        assert_eq!(VERSION, 3);
+        let mouse = Mouse {
+            screen: 1,
+            nx: 0.25,
+            ny: 0.75,
+            x: 100.0,
+            y: 200.0,
+            buttons: 8 | 16,
+            wheel: -120,
+            wheel_h: 240,
+        };
+        let msg = Msg::Mouse(mouse);
+        let bytes = encode(&msg).expect("encode");
+        let bytes2 = encode_cached(&msg).expect("cached");
+        assert_eq!(bytes, bytes2);
+        match decode(&bytes).expect("decode") {
+            Msg::Mouse(got) => {
+                assert_eq!(got.buttons, 8 | 16);
+                assert_eq!(got.wheel, -120);
+                assert_eq!(got.wheel_h, 240);
+                assert_eq!(got.screen, 1);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn encode_cached_throughput_excludes_process_startup() {
+        for _ in 0..10_000 {
+            let m = Msg::Mouse(Mouse {
+                screen: 0,
+                nx: 0.5,
+                ny: 0.5,
+                x: 1.0,
+                y: 1.0,
+                buttons: 1,
+                wheel: 0,
+                wheel_h: 0,
+            });
+            let _ = encode_cached(&m).unwrap();
+        }
+        let start = std::time::Instant::now();
+        let n = 500_000u32;
+        let mut bytes = 0usize;
+        for i in 0..n {
+            let m = Msg::Mouse(Mouse {
+                screen: 0,
+                nx: (i as f32) * 1e-6,
+                ny: 0.5,
+                x: i as f32,
+                y: 1.0,
+                buttons: 1,
+                wheel: 0,
+                wheel_h: 0,
+            });
+            bytes += encode_cached(&m).unwrap().len();
+        }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("BENCH encode_cached 500k: {ms:.3}ms bytes={bytes}");
+        assert!(ms > 0.0 && bytes > 0);
+    }
+}
+

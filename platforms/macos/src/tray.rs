@@ -7,6 +7,16 @@
 use objc::runtime::{Object, BOOL, NO, YES};
 use objc::{class, msg_send, sel, sel_impl};
 
+/// Run as a menu-bar agent: no Dock icon. LSUIElement covers packaged apps;
+/// this also covers `cargo run` and keeps the policy set if AppKit resets it.
+pub fn become_accessory() {
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        // NSApplicationActivationPolicyAccessory = 1
+        let _: BOOL = msg_send![app, setActivationPolicy: 1i64];
+    }
+}
+
 /// Bring the app (and its window) to the front. Needed because the app has no Dock icon.
 pub fn activate_app() {
     unsafe {

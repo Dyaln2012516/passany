@@ -341,33 +341,40 @@ pub fn drag_files() -> Vec<PathBuf> {
     if pb.is_null() {
         return Vec::new();
     }
-    let mut paths = Vec::new();
-    unsafe {
-        let items: *mut Object = msg_send![pb, pasteboardItems];
-        if !items.is_null() {
-            let count: usize = msg_send![items, count];
-            let Some(typ) = ns_string("public.file-url") else {
-                return paths;
-            };
-            for i in 0..count.min(10_000) {
-                let item: *mut Object = msg_send![items, objectAtIndex: i];
-                let value: *mut Object = msg_send![item, stringForType: typ];
-                if value.is_null() {
-                    continue;
-                }
-                let ptr: *const c_char = msg_send![value, UTF8String];
-                if ptr.is_null() {
-                    continue;
-                }
-                let url = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-                if let Some(path) = resolve_file_url(value).or_else(|| path_from_file_url(&url)) {
-                    paths.push(path);
+    // Prefer NSFilenamesPboardType: Finder file-reference URLs (file:///.file/id=...)
+    // must not block this fallback with non-existent path strings.
+    let mut paths = property_list(pb, "NSFilenamesPboardType");
+    if paths.is_empty() {
+        unsafe {
+            let items: *mut Object = msg_send![pb, pasteboardItems];
+            if !items.is_null() {
+                let count: usize = msg_send![items, count];
+                if let Some(typ) = ns_string("public.file-url") {
+                    for i in 0..count.min(10_000) {
+                        let item: *mut Object = msg_send![items, objectAtIndex: i];
+                        let value: *mut Object = msg_send![item, stringForType: typ];
+                        if value.is_null() {
+                            continue;
+                        }
+                        let ptr: *const c_char = msg_send![value, UTF8String];
+                        if ptr.is_null() {
+                            continue;
+                        }
+                        let url = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                        if let Some(path) = resolve_file_url(value).or_else(|| {
+                            // Skip file-reference URLs; only accept real filesystem paths.
+                            if url.contains("/.file/id=") {
+                                None
+                            } else {
+                                path_from_file_url(&url).filter(|p| p.exists())
+                            }
+                        }) {
+                            paths.push(path);
+                        }
+                    }
                 }
             }
         }
-    }
-    if paths.is_empty() {
-        paths = property_list(pb, "NSFilenamesPboardType");
     }
     if paths.is_empty() {
         paths = drag_data_files(pb);

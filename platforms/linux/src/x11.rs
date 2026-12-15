@@ -1,5 +1,5 @@
 // PassAny - https://github.com/Dyaln2012516/passany
-// Copyright 2026 猛码 (mengma)
+// Copyright 2026 鐚涚爜 (mengma)
 // Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
 // SPDX-License-Identifier: Apache-2.0
 
@@ -453,11 +453,17 @@ impl Backend for X11 {
                 y,
                 buttons,
                 wheel,
+                wheel_h,
             } => {
                 self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x as i16, y as i16);
                 self.sync_buttons(buttons);
                 if wheel != 0 {
                     let detail = if wheel > 0 { 4 } else { 5 };
+                    self.fake(xproto::BUTTON_PRESS_EVENT, detail, 0, 0);
+                    self.fake(xproto::BUTTON_RELEASE_EVENT, detail, 0, 0);
+                }
+                if wheel_h != 0 {
+                    let detail = if wheel_h > 0 { 7 } else { 6 };
                     self.fake(xproto::BUTTON_PRESS_EVENT, detail, 0, 0);
                     self.fake(xproto::BUTTON_RELEASE_EVENT, detail, 0, 0);
                 }
@@ -574,8 +580,10 @@ fn push_key(out: &mut Vec<LocalEv>, detail: u32, down: bool, effective: u32) {
 fn push_button(out: &mut Vec<LocalEv>, detail: u32, down: bool, x: f32, y: f32) {
     out.push(LocalEv::Motion { x, y, delta: None });
     match detail {
-        4 if down => out.push(LocalEv::Wheel(1)),
-        5 if down => out.push(LocalEv::Wheel(-1)),
+        4 if down => out.push(LocalEv::Wheel { dy: 1, dx: 0 }),
+        5 if down => out.push(LocalEv::Wheel { dy: -1, dx: 0 }),
+        6 if down => out.push(LocalEv::Wheel { dy: 0, dx: -1 }),
+        7 if down => out.push(LocalEv::Wheel { dy: 0, dx: 1 }),
         1..=3 => out.push(LocalEv::Button {
             button: (detail - 1) as u8,
             down,
@@ -583,3 +591,4 @@ fn push_button(out: &mut Vec<LocalEv>, detail: u32, down: bool, x: f32, y: f32) 
         _ => {}
     }
 }
+
