@@ -380,7 +380,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.4",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3359,7 +3359,7 @@ dependencies = [
 name = "passany"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "passany-core",
  "passany-linux",
  "passany-macos",
@@ -3375,7 +3375,7 @@ name = "passany-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "mdns-sd",
  "postcard",
  "quinn",
