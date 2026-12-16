@@ -22,6 +22,7 @@ pub struct Host {
     pub paste_rx: mpsc::Receiver<u64>,
     pub paste_slot: Arc<PasteSlot>,
     pub note: String,
+    pub permissions_ok: bool,
 }
 
 enum Session {
@@ -102,6 +103,7 @@ pub fn open() -> Host {
         paste_rx: rx,
         paste_slot: slot,
         note,
+        permissions_ok: true,
     }
 }
 
