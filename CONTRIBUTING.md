@@ -53,12 +53,12 @@ sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommo
 ```
 
 ```bash
-cargo build --workspace
-cargo test --workspace
+cargo build -p passany
+cargo test -p passany-core -p passany -p passany-setup -p passany-linux
 ./scripts/package.sh    # dist/linux/passany
 ```
 
-The platform crates contain OS-specific code, so `--workspace` only builds on Linux. On macOS and Windows, build the packages listed above.
+Some platform crates contain code that only compiles on their own OS, so build the packages for the OS you are on, as listed above.
 
 ## Code style
 

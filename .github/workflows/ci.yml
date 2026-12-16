@@ -38,7 +38,7 @@ jobs:
           - os: windows-latest
             packages: -p passany-core -p passany -p passany-setup -p passany-windows
           - os: ubuntu-latest
-            packages: --workspace
+            packages: -p passany-core -p passany -p passany-setup -p passany-linux
     steps:
       - uses: actions/checkout@v4
 
