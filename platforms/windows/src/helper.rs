@@ -8,6 +8,7 @@ use std::path::Path;
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -16,11 +17,10 @@ use windows::Win32::UI::Shell::{ITaskbarList, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, EnumWindows, GetWindowLongPtrW, GetWindowLongW, GetWindowTextW,
     GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    GWLP_WNDPROC, SW_HIDE, SW_SHOWNORMAL, WM_SIZE, WM_SYSCOMMAND, GWL_EXSTYLE, GWL_STYLE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, WM_SIZE, WM_SYSCOMMAND, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX,
 };
-use windows::Win32::Foundation::{LRESULT, WPARAM};
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 

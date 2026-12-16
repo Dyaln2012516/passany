@@ -27,7 +27,10 @@ pub use helper::{relaunch_elevated, skip_taskbar, skip_taskbar_this_process};
 pub use input::{nics, open, Host};
 
 #[cfg(not(target_os = "windows"))]
-pub use stub::{nics, open, open_permission_settings, permission_status, skip_taskbar, skip_taskbar_this_process, Host};
+pub use stub::{
+    nics, open, open_permission_settings, permission_status, skip_taskbar,
+    skip_taskbar_this_process, Host,
+};
 
 #[cfg(not(target_os = "windows"))]
 mod stub {

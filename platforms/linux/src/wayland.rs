@@ -479,7 +479,10 @@ fn spawn_eis(stream: UnixStream, events: Sender<LocalEv>, park: Option<(f32, f32
                         }
                     }
                     EiEvent::ScrollDiscrete(ev) if ev.discrete_dy != 0 => {
-                        let _ = events.send(LocalEv::Wheel { dy: ev.discrete_dy as i16, dx: 0 });
+                        let _ = events.send(LocalEv::Wheel {
+                            dy: ev.discrete_dy as i16,
+                            dx: 0,
+                        });
                     }
                     _ => {}
                 }
@@ -517,4 +520,3 @@ fn crate_file_uri(line: &str) -> Option<std::path::PathBuf> {
     let rest = line.trim().strip_prefix("file://")?;
     Some(std::path::PathBuf::from(rest))
 }
-

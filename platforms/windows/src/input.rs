@@ -14,9 +14,9 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
     MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostThreadMessageW, SetCursorPos, SetWindowsHookExW, TranslateMessage, HHOOK, KBDLLHOOKSTRUCT,
     LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOUSEHWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use crate::clipboard::{self, Formats};
@@ -67,7 +67,10 @@ fn local_delta(x: i32, y: i32) -> Option<(f32, f32)> {
         if unsafe { GetCursorPos(&mut cur) }.is_err() {
             return None;
         }
-        return Some(passany_core::pointer::captured_delta((x, y), (cur.x, cur.y)));
+        return Some(passany_core::pointer::captured_delta(
+            (x, y),
+            (cur.x, cur.y),
+        ));
     }
     let now = ((x as u32 as u64) << 32) | y as u32 as u64;
     let last = LAST_XY.swap(now, Ordering::Relaxed);
@@ -617,10 +620,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             x if x == WM_XBUTTONDOWN => {
                 let which = (info.mouseData >> 16) as u16;
                 let button = if which == 1 { 3 } else { 4 }; // XBUTTON1/XBUTTON2
-                push(LocalEv::Button {
-                    button,
-                    down: true,
-                });
+                push(LocalEv::Button { button, down: true });
             }
             x if x == WM_XBUTTONUP => {
                 let which = (info.mouseData >> 16) as u16;
@@ -632,17 +632,11 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             }
             x if x == WM_MOUSEWHEEL => {
                 let delta = (info.mouseData >> 16) as i16;
-                push(LocalEv::Wheel {
-                    dy: delta,
-                    dx: 0,
-                });
+                push(LocalEv::Wheel { dy: delta, dx: 0 });
             }
             x if x == WM_MOUSEHWHEEL => {
                 let delta = (info.mouseData >> 16) as i16;
-                push(LocalEv::Wheel {
-                    dy: 0,
-                    dx: delta,
-                });
+                push(LocalEv::Wheel { dy: 0, dx: delta });
             }
             _ => {}
         }

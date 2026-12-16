@@ -963,7 +963,6 @@ fn deny(conn: &passany_core::Connection, reason: u8) {
     });
 }
 
-
 /// Drain the local input channel and merge each run of consecutive moves into
 /// one. Relative deltas are summed so no step is lost while driving a peer;
 /// the latest absolute position wins. Buttons/keys/wheel stay in order at
@@ -977,8 +976,15 @@ fn drain_local(rx: &mut UnboundedReceiver<LocalEv>, first: LocalEv) -> Vec<Local
     for ev in raw {
         match (out.last_mut(), ev) {
             (
-                Some(LocalEv::Motion { delta: Some((px, py)), .. }),
-                LocalEv::Motion { x, y, delta: Some((dx, dy)) },
+                Some(LocalEv::Motion {
+                    delta: Some((px, py)),
+                    ..
+                }),
+                LocalEv::Motion {
+                    x,
+                    y,
+                    delta: Some((dx, dy)),
+                },
             ) => {
                 let (sx, sy) = (*px + dx, *py + dy);
                 *out.last_mut().unwrap() = LocalEv::Motion {
@@ -2069,7 +2075,11 @@ mod drain_local_tests {
     use super::*;
 
     fn mv(x: f32, d: Option<(f32, f32)>) -> LocalEv {
-        LocalEv::Motion { x, y: 10.0, delta: d }
+        LocalEv::Motion {
+            x,
+            y: 10.0,
+            delta: d,
+        }
     }
 
     #[test]
@@ -2078,12 +2088,22 @@ mod drain_local_tests {
         for x in [2.0, 3.0] {
             tx.send(mv(x, Some((1.0, -0.5)))).unwrap();
         }
-        tx.send(LocalEv::Button { button: 0, down: true }).unwrap();
+        tx.send(LocalEv::Button {
+            button: 0,
+            down: true,
+        })
+        .unwrap();
         tx.send(mv(9.0, Some((5.0, 0.0)))).unwrap();
         let out = drain_local(&mut rx, mv(1.0, Some((1.0, -0.5))));
         assert_eq!(out.len(), 3, "{out:?}");
         assert!(matches!(out[0], LocalEv::Motion { x, delta: Some((3.0, -1.5)), .. } if x == 3.0));
-        assert!(matches!(out[1], LocalEv::Button { button: 0, down: true }));
+        assert!(matches!(
+            out[1],
+            LocalEv::Button {
+                button: 0,
+                down: true
+            }
+        ));
         assert!(matches!(out[2], LocalEv::Motion { x, delta: Some((5.0, 0.0)), .. } if x == 9.0));
     }
 

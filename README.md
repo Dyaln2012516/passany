@@ -166,6 +166,12 @@ The file also holds the pairing code, the secret in derived (Argon2id) form, and
 - **macOS: pairing times out.** A pending "accept incoming connections" prompt blocks traffic until you answer it.
 - **Stuck modifier or lost control.** Press `Ctrl+Alt+Shift+Esc`.
 
+## Built with Slint
+
+The PassAny user interface is built with [Slint](https://slint.dev), used under the [Slint Royalty-free License 2.0](docs/third-party/Slint-Royalty-free-2.0.md). Other third-party components are listed in [docs/third-party](docs/third-party/README.md).
+
+<p align="center"><a href="https://slint.dev"><img src="docs/third-party/MadeWithSlint-logo-whitebg.png" width="160" alt="Made with Slint"></a></p>
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -591,4 +591,3 @@ fn push_button(out: &mut Vec<LocalEv>, detail: u32, down: bool, x: f32, y: f32) 
         _ => {}
     }
 }
-

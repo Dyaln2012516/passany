@@ -94,7 +94,10 @@ pub enum LocalEv {
         down: bool,
     },
     /// Vertical and horizontal wheel deltas (Windows WHEEL_DELTA units).
-    Wheel { dy: i16, dx: i16 },
+    Wheel {
+        dy: i16,
+        dx: i16,
+    },
     Key {
         hid: u16,
         down: bool,

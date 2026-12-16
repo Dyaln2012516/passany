@@ -349,7 +349,8 @@ impl Control {
                         // Dropped on the peer: offer the dragged files to it.
                         let offer = self.offer_drag(&peer, paths);
                         if !offer.is_empty() {
-                            let mut actions = vec![Action::Send(peer.clone(), self.mouse_msg(0, 0))];
+                            let mut actions =
+                                vec![Action::Send(peer.clone(), self.mouse_msg(0, 0))];
                             actions.extend(offer);
                             return actions;
                         }
@@ -1418,10 +1419,13 @@ mod tests {
             y: 0.0,
             buttons: 0,
             wheel: 0,
-                wheel_h: 0,
+            wheel_h: 0,
         };
         let actions = ctl.on_remote_mouse(&mouse);
-        assert!(captures(&actions, false), "first remote enter releases capture");
+        assert!(
+            captures(&actions, false),
+            "first remote enter releases capture"
+        );
         assert!(!captures(&actions, true));
         assert!(matches!(ctl.mode, Mode::Driven));
 
@@ -1438,7 +1442,9 @@ mod tests {
         });
         assert!(!captures(&actions, false));
         assert!(!captures(&actions, true));
-        assert!(actions.iter().any(|a| matches!(a, Action::Apply(Apply::Mouse { .. }))));
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::Apply(Apply::Mouse { .. }))));
 
         let actions = ctl.on_remote_key(&KeyEv {
             hid: HID_A,
@@ -1472,7 +1478,7 @@ mod tests {
             y: 0.0,
             buttons: 0,
             wheel: 0,
-                wheel_h: 0,
+            wheel_h: 0,
         });
         assert!(ctl.on_motion(960.0, 540.0).is_empty());
         assert!(matches!(ctl.mode, Mode::Driven));
@@ -1498,7 +1504,7 @@ mod tests {
             y: 0.0,
             buttons: 0,
             wheel: 0,
-                wheel_h: 0,
+            wheel_h: 0,
         });
         ctl.on_button(0, true);
         assert!(matches!(ctl.mode, Mode::Local));
@@ -1541,7 +1547,7 @@ mod tests {
             y: 540.0,
             buttons: 0,
             wheel: 0,
-                wheel_h: 0,
+            wheel_h: 0,
         });
         assert_eq!(win.active_screen(), ("win".to_string(), 0));
         win.on_release_all();
@@ -1638,7 +1644,9 @@ mod tests {
         });
         mac.on_release_all();
         let q = mac.on_drag_query("win");
-        assert!(q.iter().any(|a| matches!(a, Action::Apply(Apply::QueryDrag))));
+        assert!(q
+            .iter()
+            .any(|a| matches!(a, Action::Apply(Apply::QueryDrag))));
         let offer = mac
             .on_drag_files(vec![dir.join("a.txt")])
             .iter()

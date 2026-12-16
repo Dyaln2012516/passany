@@ -245,4 +245,3 @@ mod proto_tests {
         assert!(ms > 0.0 && bytes > 0);
     }
 }
-

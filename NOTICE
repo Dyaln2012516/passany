@@ -4,3 +4,11 @@ Copyright 2026 猛码 (mengma)
 This product includes software developed by 猛码 (mengma).
 Derivative works and redistributions must credit the original project,
 PassAny by 猛码 (mengma): https://github.com/Dyaln2012516/passany
+
+----
+
+Third-party software:
+
+This product uses Slint (https://slint.dev) under the Slint Royalty-free
+Desktop, Mobile, and Web Applications License 2.0. See
+docs/third-party/README.md.

@@ -12,7 +12,6 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
-use objc::rc::autoreleasepool;
 use core_graphics::display::{CGDisplay, CGDisplayBounds, CGDisplayPixelsWide};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
@@ -20,6 +19,7 @@ use core_graphics::event::{
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
+use objc::rc::autoreleasepool;
 use passany_core::keys::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 use passany_core::mouse::{DragMotion, MouseStep};
 use passany_core::pointer::Track;
@@ -292,64 +292,68 @@ fn run_tap(tx: Sender<LocalEv>) {
         events,
         |_proxy, kind, event| {
             autoreleasepool(|| {
-            if matches!(
-                kind,
-                CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
-            ) {
-                reenable_tap();
-                return Some(event.clone());
-            }
-            if event
-                .get_integer_value_field(core_graphics::event::EventField::EVENT_SOURCE_USER_DATA)
-                == PASSANY_MARK
-            {
-                return Some(event.clone());
-            }
-            // Motion from position, not the delta field: the delta also
-            // carries every warp and posted move as an "echo".
-            let motion = if is_move(kind) { Some(track_motion(event)) } else { None };
-            if matches!(kind, CGEventType::LeftMouseDown) {
-                TAP_LEFT_DOWN.store(true, Ordering::SeqCst);
-                if !CAPTURE.load(Ordering::Relaxed) {
-                    DRAG_BASE.store(pasteboard::drag_count(), Ordering::SeqCst);
-                    if let Ok(mut slot) = DRAG_PATHS.lock() {
-                        slot.clear();
-                    }
+                if matches!(
+                    kind,
+                    CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+                ) {
+                    reenable_tap();
+                    return Some(event.clone());
                 }
-            }
-            if matches!(kind, CGEventType::LeftMouseUp) {
-                TAP_LEFT_DOWN.store(false, Ordering::SeqCst);
-                if !CAPTURE.load(Ordering::Relaxed) {
-                    if let Ok(mut slot) = DRAG_PATHS.lock() {
-                        slot.clear();
-                    }
+                if event.get_integer_value_field(
+                    core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+                ) == PASSANY_MARK
+                {
+                    return Some(event.clone());
                 }
-            }
-            // Never do pasteboard IPC in the tap callback: a slow call gets the
-            // tap disabled by macOS (timeout), after which Mac input stops crossing
-            // until something re-enables it. Poll refreshes the cache instead.
-            if !CAPTURE.load(Ordering::Relaxed) && TAP_LEFT_DOWN.load(Ordering::Relaxed) {
-                NEED_DRAG_REFRESH.store(true, Ordering::Relaxed);
-            }
-            if let Some(ev) = translate(kind, event, motion) {
-                if let Err(ev) = passany_core::emit(ev) {
-                    let _ = tx.send(ev);
-                }
-                // The poll thread still re-pins the parked cursor.
-                passany_core::INPUT_WAKE.notify();
-            }
-            if CAPTURE.load(Ordering::Relaxed) {
-                if is_move(kind) {
-                    pin_to_park(event.location());
+                // Motion from position, not the delta field: the delta also
+                // carries every warp and posted move as an "echo".
+                let motion = if is_move(kind) {
+                    Some(track_motion(event))
                 } else {
-                    // core-graphics 0.24 passes the original event on when the
-                    // callback returns None; a Null event is how a tap drops it.
-                    event.set_type(CGEventType::Null);
+                    None
+                };
+                if matches!(kind, CGEventType::LeftMouseDown) {
+                    TAP_LEFT_DOWN.store(true, Ordering::SeqCst);
+                    if !CAPTURE.load(Ordering::Relaxed) {
+                        DRAG_BASE.store(pasteboard::drag_count(), Ordering::SeqCst);
+                        if let Ok(mut slot) = DRAG_PATHS.lock() {
+                            slot.clear();
+                        }
+                    }
                 }
-                None
-            } else {
-                Some(event.clone())
-            }
+                if matches!(kind, CGEventType::LeftMouseUp) {
+                    TAP_LEFT_DOWN.store(false, Ordering::SeqCst);
+                    if !CAPTURE.load(Ordering::Relaxed) {
+                        if let Ok(mut slot) = DRAG_PATHS.lock() {
+                            slot.clear();
+                        }
+                    }
+                }
+                // Never do pasteboard IPC in the tap callback: a slow call gets the
+                // tap disabled by macOS (timeout), after which Mac input stops crossing
+                // until something re-enables it. Poll refreshes the cache instead.
+                if !CAPTURE.load(Ordering::Relaxed) && TAP_LEFT_DOWN.load(Ordering::Relaxed) {
+                    NEED_DRAG_REFRESH.store(true, Ordering::Relaxed);
+                }
+                if let Some(ev) = translate(kind, event, motion) {
+                    if let Err(ev) = passany_core::emit(ev) {
+                        let _ = tx.send(ev);
+                    }
+                    // The poll thread still re-pins the parked cursor.
+                    passany_core::INPUT_WAKE.notify();
+                }
+                if CAPTURE.load(Ordering::Relaxed) {
+                    if is_move(kind) {
+                        pin_to_park(event.location());
+                    } else {
+                        // core-graphics 0.24 passes the original event on when the
+                        // callback returns None; a Null event is how a tap drops it.
+                        event.set_type(CGEventType::Null);
+                    }
+                    None
+                } else {
+                    Some(event.clone())
+                }
             })
         },
     ) else {
@@ -412,10 +416,7 @@ fn translate(kind: CGEventType, event: &CGEvent, motion: Option<(f32, f32)>) -> 
         }),
         CGEventType::OtherMouseDown => {
             let button = other_button_bit(event);
-            Some(LocalEv::Button {
-                button,
-                down: true,
-            })
+            Some(LocalEv::Button { button, down: true })
         }
         CGEventType::OtherMouseUp => {
             let button = other_button_bit(event);
@@ -554,9 +555,8 @@ fn refresh_drag_cache() {
 
 /// Map CG button number (2=middle, 3=button4, 4=button5) to our bit index.
 fn other_button_bit(event: &CGEvent) -> u8 {
-    let n = event.get_integer_value_field(
-        core_graphics::event::EventField::MOUSE_EVENT_BUTTON_NUMBER,
-    );
+    let n =
+        event.get_integer_value_field(core_graphics::event::EventField::MOUSE_EVENT_BUTTON_NUMBER);
     match n {
         2 => 1, // middle
         3 => 3, // X1 / Back
@@ -941,7 +941,9 @@ fn click_count_on_down(now: i64, button_number: i64, x: f32, y: f32) -> i64 {
 
 #[cfg(test)]
 mod click_tests {
-    use super::{click_count_on_down, CLICK_BUTTON, CLICK_COUNT, CLICK_LAST_MS, CLICK_LAST_X, CLICK_LAST_Y};
+    use super::{
+        click_count_on_down, CLICK_BUTTON, CLICK_COUNT, CLICK_LAST_MS, CLICK_LAST_X, CLICK_LAST_Y,
+    };
     use std::sync::atomic::Ordering;
 
     fn reset() {
@@ -1089,8 +1091,16 @@ impl Backend for Mac {
                     wheel_h,
                 } => {
                     note_remote_activity();
-                    let mut step_buf = [passany_core::mouse::MouseStep::Move(passany_core::mouse::DragMotion::MouseMoved); 12];
-                    let n = passany_core::mouse::mouse_steps_fill(self.buttons, buttons, wheel, wheel_h, &mut step_buf);
+                    let mut step_buf = [passany_core::mouse::MouseStep::Move(
+                        passany_core::mouse::DragMotion::MouseMoved,
+                    ); 12];
+                    let n = passany_core::mouse::mouse_steps_fill(
+                        self.buttons,
+                        buttons,
+                        wheel,
+                        wheel_h,
+                        &mut step_buf,
+                    );
                     for &step in &step_buf[..n] {
                         match step {
                             MouseStep::Down(bit) => {

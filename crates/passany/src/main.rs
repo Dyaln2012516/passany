@@ -208,7 +208,9 @@ fn main() {
             #[cfg(target_os = "windows")]
             {
                 use slint::winit_030::winit::platform::windows::WindowExtWindows;
-                use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                use slint::winit_030::winit::raw_window_handle::{
+                    HasWindowHandle, RawWindowHandle,
+                };
                 use slint::winit_030::WinitWindowAccessor;
                 let mut hwnd = 0isize;
                 w.window().with_winit_window(|native| {
@@ -361,7 +363,9 @@ fn main() {
             #[cfg(target_os = "windows")]
             {
                 use slint::winit_030::winit::platform::windows::WindowExtWindows;
-                use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                use slint::winit_030::winit::raw_window_handle::{
+                    HasWindowHandle, RawWindowHandle,
+                };
                 w.set_skip_taskbar(true);
                 if let Ok(handle) = w.window_handle() {
                     if let RawWindowHandle::Win32(win) = handle.as_raw() {
@@ -379,16 +383,21 @@ fn main() {
     let pressure_timer = Timer::default();
     #[cfg(target_os = "macos")]
     {
-        pressure_timer.start(TimerMode::SingleShot, Duration::from_millis(800), || {
-            unsafe {
+        pressure_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(800),
+            || unsafe {
                 extern "C" {
-                    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+                    fn malloc_zone_pressure_relief(
+                        zone: *mut std::ffi::c_void,
+                        goal: usize,
+                    ) -> usize;
                 }
                 for _ in 0..3 {
                     let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), usize::MAX);
                 }
-            }
-        });
+            },
+        );
     }
     #[cfg(target_os = "windows")]
     let taskbar_timer = Timer::default();
@@ -398,21 +407,17 @@ fn main() {
         let hwnd = main_hwnd;
         let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let ticks_t = ticks.clone();
-        taskbar_timer.start(
-            TimerMode::Repeated,
-            Duration::from_millis(150),
-            move || {
-                // Stop after ~6s; recreating ITaskbarList forever is pure churn.
-                if ticks_t.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 40 {
-                    return;
-                }
-                if hwnd != 0 {
-                    passany_windows::skip_taskbar(hwnd);
-                } else {
-                    passany_windows::skip_taskbar_this_process();
-                }
-            },
-        );
+        taskbar_timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
+            // Stop after ~6s; recreating ITaskbarList forever is pure churn.
+            if ticks_t.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 40 {
+                return;
+            }
+            if hwnd != 0 {
+                passany_windows::skip_taskbar(hwnd);
+            } else {
+                passany_windows::skip_taskbar_this_process();
+            }
+        });
     }
     // Blink a red dot on the tray icon and refresh the task list while files move.
     let tray_timer = Timer::default();
@@ -505,7 +510,6 @@ thread_local! {
     static REFRESH: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 static KICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 
 /// Drain the apply queue and collapse consecutive absolute mouse samples (summing
 /// wheel). Keys and clipboard stay in order relative to mouse edges.
@@ -918,7 +922,13 @@ mod drain_apply_tests {
     use super::*;
 
     fn mouse(x: f32) -> Apply {
-        Apply::Mouse { x, y: 1.0, buttons: 0, wheel: 0, wheel_h: 0 }
+        Apply::Mouse {
+            x,
+            y: 1.0,
+            buttons: 0,
+            wheel: 0,
+            wheel_h: 0,
+        }
     }
 
     #[test]
@@ -927,7 +937,10 @@ mod drain_apply_tests {
         tx.send(Apply::Capture(false)).unwrap();
         tx.send(Apply::Capture(false)).unwrap();
         let out = drain_apply(&rx, mouse(1.0));
-        assert!(matches!(out.as_slice(), [Apply::Mouse { .. }, Apply::Capture(false)]), "{out:?}");
+        assert!(
+            matches!(out.as_slice(), [Apply::Mouse { .. }, Apply::Capture(false)]),
+            "{out:?}"
+        );
     }
 
     #[test]

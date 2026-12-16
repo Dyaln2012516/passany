@@ -166,6 +166,12 @@ edge=laptop right desktop
 - **macOS 配对超时**：“是否接受传入连接”的弹窗没点之前，网络会被拦住。
 - **按键卡住或失去控制**：按 `Ctrl+Alt+Shift+Esc`。
 
+## 基于 Slint 构建
+
+PassAny 的界面使用 [Slint](https://slint.dev) 构建，依据 [Slint Royalty-free License 2.0](docs/third-party/Slint-Royalty-free-2.0.md) 使用。其他第三方组件见 [docs/third-party](docs/third-party/README.md)。
+
+<p align="center"><a href="https://slint.dev"><img src="docs/third-party/MadeWithSlint-logo-whitebg.png" width="160" alt="Made with Slint"></a></p>
+
 ## 许可证
 
 Apache License 2.0，详见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
