@@ -13,6 +13,7 @@
   <img alt="仅局域网" src="https://img.shields.io/badge/network-LAN%20only-2ea44f">
   <img alt="mTLS" src="https://img.shields.io/badge/transport-QUIC%20%2B%20mTLS-6f42c1">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://github.com/Dyaln2012516/passany/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Dyaln2012516/passany/actions/workflows/ci.yml/badge.svg?branch=master"></a>
 </p>
 
 <p align="center">简体中文 · <a href="README.md">English</a></p>
@@ -171,6 +172,14 @@ edge=laptop right desktop
 PassAny 的界面使用 [Slint](https://slint.dev) 构建，依据 [Slint Royalty-free License 2.0](docs/third-party/Slint-Royalty-free-2.0.md) 使用。其他第三方组件见 [docs/third-party](docs/third-party/README.md)。
 
 <p align="center"><a href="https://slint.dev"><img src="docs/third-party/MadeWithSlint-logo-whitebg.png" width="160" alt="Made with Slint"></a></p>
+
+## 参与贡献
+
+欢迎提交问题反馈、建议、文档和代码。发起 pull request 前请阅读[贡献指南](CONTRIBUTING.zh-CN.md)，并遵守[行为准则](CODE_OF_CONDUCT.md)。
+
+- 反馈问题和提出功能建议，请使用 [issue 模板](https://github.com/Dyaln2012516/passany/issues/new/choose)。
+- 使用方面的问题，请到 [Discussions](https://github.com/Dyaln2012516/passany/discussions) 交流。
+- 安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 许可证
 

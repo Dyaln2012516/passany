@@ -1,0 +1,106 @@
+name: Bug report / 问题反馈
+description: Report something that doesn't work as expected. / 反馈功能异常或不符合预期的行为。
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve PassAny. Please fill in as much as you can; English or Chinese is fine.
+        感谢帮助改进 PassAny。请尽量填写完整，中文或英文均可。
+
+        Questions about usage belong in [Discussions](https://github.com/Dyaln2012516/passany/discussions). Do **not** report security vulnerabilities here; see [SECURITY.md](https://github.com/Dyaln2012516/passany/blob/master/SECURITY.md).
+        使用问题请到 Discussions 讨论。请**不要**在这里报告安全漏洞，见 SECURITY.md。
+  - type: input
+    id: version
+    attributes:
+      label: PassAny version / PassAny 版本
+      description: Shown in the app, or the release you downloaded. / 应用中显示的版本，或下载的 release 版本。
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation / 安装方式
+      options:
+        - Windows installer / Windows 安装版
+        - Windows portable / Windows 便携版
+        - macOS DMG
+        - Built from source / 从源码构建
+    validations:
+      required: false
+  - type: input
+    id: os_a
+    attributes:
+      label: "Machine A: OS and version / 机器 A：系统和版本"
+      description: The machine whose keyboard and mouse you were using. / 当时正在使用键鼠的那台机器。
+      placeholder: "macOS 15.2"
+    validations:
+      required: true
+  - type: input
+    id: os_b
+    attributes:
+      label: "Machine B: OS and version / 机器 B：系统和版本"
+      description: The other machine. Write "none" if only one machine is involved. / 另一台机器；如果只涉及一台，填“无”。
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: input
+    id: input_devices
+    attributes:
+      label: Input devices / 输入设备
+      description: Keyboard, mouse or trackpad, and how it is connected (USB, Bluetooth, built-in). / 键盘、鼠标或触控板，以及连接方式（USB、蓝牙、内置）。
+      placeholder: "Bluetooth mouse, built-in trackpad"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour / 预期行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour / 实际行为
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen? / 出现频率
+      options:
+        - Every time / 每次
+        - Often / 经常
+        - Sometimes / 偶尔
+        - Once / 只出现过一次
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots / 日志和截图
+      description: |
+        **Remove private data before posting**: pairing codes, secrets, certificate fingerprints, IP addresses, host names, file names and clipboard contents.
+        **发布前请删除隐私信息**：配对码、密钥、证书指纹、IP 地址、主机名、文件名和剪贴板内容。
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context / 其他信息
+      description: Network setup (wired/Wi-Fi/VPN), display arrangement, anything else that may matter. / 网络情况（有线/Wi-Fi/VPN）、显示器排列等其他可能相关的信息。
+    validations:
+      required: false

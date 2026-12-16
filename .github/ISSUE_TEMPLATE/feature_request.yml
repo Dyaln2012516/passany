@@ -1,0 +1,43 @@
+name: Feature request / 功能建议
+description: Suggest an idea or improvement. / 提出新功能或改进建议。
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check existing issues first to avoid duplicates. English or Chinese is fine.
+        请先查看已有 issue，避免重复提交。中文或英文均可。
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 遇到的问题
+      description: What are you trying to do, and what gets in the way? / 你想做什么？目前哪里不方便？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution / 建议的方案
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / 考虑过的其他方案
+    validations:
+      required: false
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Platforms / 涉及平台
+      options:
+        - label: macOS
+        - label: Windows
+        - label: Linux
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution / 参与开发
+      options:
+        - label: I would like to work on this. / 我愿意参与实现这个功能。

@@ -13,6 +13,7 @@
   <img alt="LAN only" src="https://img.shields.io/badge/network-LAN%20only-2ea44f">
   <img alt="mTLS" src="https://img.shields.io/badge/transport-QUIC%20%2B%20mTLS-6f42c1">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://github.com/Dyaln2012516/passany/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Dyaln2012516/passany/actions/workflows/ci.yml/badge.svg?branch=master"></a>
 </p>
 
 <p align="center"><a href="README.zh-CN.md">简体中文</a> · English</p>
@@ -171,6 +172,14 @@ The file also holds the pairing code, the secret in derived (Argon2id) form, and
 The PassAny user interface is built with [Slint](https://slint.dev), used under the [Slint Royalty-free License 2.0](docs/third-party/Slint-Royalty-free-2.0.md). Other third-party components are listed in [docs/third-party](docs/third-party/README.md).
 
 <p align="center"><a href="https://slint.dev"><img src="docs/third-party/MadeWithSlint-logo-whitebg.png" width="160" alt="Made with Slint"></a></p>
+
+## Contributing
+
+Contributions are welcome: bug reports, ideas, documentation and code. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+- Report bugs and request features with the [issue templates](https://github.com/Dyaln2012516/passany/issues/new/choose).
+- Ask questions in [Discussions](https://github.com/Dyaln2012516/passany/discussions).
+- Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
