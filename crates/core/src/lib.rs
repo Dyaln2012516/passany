@@ -11,6 +11,7 @@ pub mod discover;
 pub mod keys;
 pub mod mouse;
 pub mod pairing;
+pub mod pointer;
 pub mod proto;
 #[cfg(feature = "net")]
 pub mod quic;

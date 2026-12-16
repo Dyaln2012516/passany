@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use passany_core::keys;
 use passany_core::{Apply, Backend, LocalEv, PasteSlot, ScreenInfo};
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, PeekMessageW,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, PeekMessageW,
     PostThreadMessageW, SetCursorPos, SetWindowsHookExW, TranslateMessage, HHOOK, KBDLLHOOKSTRUCT,
     LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
@@ -47,13 +47,27 @@ static EVENTS: Mutex<Option<Sender<LocalEv>>> = Mutex::new(None);
 static LOCAL_LEFT: AtomicBool = AtomicBool::new(false);
 static LAST_XY: AtomicU64 = AtomicU64::new(u64::MAX);
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetClipboardSequenceNumber() -> u32;
+}
+
 /// Movement since the previous local hook event, so core can tell an outward
-/// push from a hover. Captured (remote-driving) events carry no delta: core
-/// derives theirs from the parked cursor. The first event after a capture has none.
+/// push from a hover. The first local event after a capture has none.
+///
+/// Captured (remote-driving) events: pt minus where the cursor still is. The
+/// hook swallows every captured move, so GetCursorPos is the spot this report
+/// is relative to: the edge until SetCursorPos(park) lands, then park. "pt
+/// minus park" read the ~19 edge samples still in flight after a crossing as
+/// -1280px each and flung the Mac cursor to its far edge.
 fn local_delta(x: i32, y: i32) -> Option<(f32, f32)> {
     if CAPTURE.load(Ordering::Relaxed) {
         LAST_XY.store(u64::MAX, Ordering::Relaxed);
-        return None;
+        let mut cur = POINT::default();
+        if unsafe { GetCursorPos(&mut cur) }.is_err() {
+            return None;
+        }
+        return Some(passany_core::pointer::captured_delta((x, y), (cur.x, cur.y)));
     }
     let now = ((x as u32 as u64) << 32) | y as u32 as u64;
     let last = LAST_XY.swap(now, Ordering::Relaxed);
@@ -238,8 +252,15 @@ fn os_thread(
 fn clip_loop(formats: Formats) {
     let mut last_clip = String::new();
     let mut last_files = String::new();
+    let mut last_seq = u32::MAX;
     loop {
         std::thread::sleep(Duration::from_millis(300));
+        // Skip the full OpenClipboard/copy when nothing changed.
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if seq == last_seq {
+            continue;
+        }
+        last_seq = seq;
         if let Some(clip) = clipboard::read(&formats) {
             let key = clip.text.clone().unwrap_or_default();
             if !clip.private && key != last_clip {

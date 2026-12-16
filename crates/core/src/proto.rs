@@ -151,6 +151,10 @@ pub enum Msg {
         stamp: u64,
         items: Vec<(String, f32, f32)>,
     },
+    /// The driver took the cursor back while the left button was held on the
+    /// receiver. If an OS file drag is in progress there, the receiver cancels
+    /// it and answers with DragOffer; the driver accepts on its button-up.
+    DragQuery,
 }
 
 pub fn encode(msg: &Msg) -> Result<Vec<u8>, String> {

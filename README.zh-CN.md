@@ -139,11 +139,25 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1
 | Linux | `$XDG_CONFIG_HOME/passany` |
 | 便携版 | 可执行文件旁的 `passany-data` 文件夹（存在时） |
 
-`passany.conf` 是纯文本。除了界面写入的内容，还可以手动指定相邻关系，优先级高于画布排列：
+设置环境变量 `PASSANY_CONFIG` 可以改用其他文件夹。
+
+`passany.conf` 是纯文本，每行一个 `key=value`（`#` 开头为注释）。大部分内容由界面写入，下面这些可以手动修改或查看：
+
+| 键 | 含义 |
+| --- | --- |
+| `name=…` | 本机名称，显示在其他电脑上。 |
+| `map_modifiers=false` | 关闭 Cmd/Ctrl 映射（默认开启）。 |
+| `lang=…` | 界面语言。 |
+| `edge=<设备> <left\|right\|top\|bottom> <设备>` | 指定某台设备的某条边通向哪台设备，优先级高于画布排列。 |
+| `manual=<主机>:<端口>` | 直接连接的对端地址，用于 mDNS 自动发现不可用的网络。 |
+
+示例：
 
 ```
 edge=laptop right desktop
 ```
+
+文件里还保存着配对码、派生（Argon2id）后的秘钥和已配对的设备。不要把它复制到别的电脑或公开。
 
 ## 常见问题
 

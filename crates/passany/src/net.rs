@@ -167,6 +167,12 @@ pub async fn run(
                         LocalEv::Button { button, down } => {
                             let actions = control.on_button(button, down);
                             track_offers(&actions, &mut pending_offers);
+                            for action in &actions {
+                                // A drag pulled back from a peer lands where the button came up.
+                                if let Action::Send(_, Msg::FileAccept { id }) = action {
+                                    pending_drops.insert(*id, control.drop_point());
+                                }
+                            }
                             actions
                         }
                         LocalEv::Wheel { dy, dx } => control.on_wheel(dy, dx),
@@ -698,6 +704,11 @@ async fn on_peer(
             let actions = control.on_drag_offer(&from, offer);
             dispatch(control, actions, peers, apply_tx, highlight);
         }
+        Msg::DragQuery => {
+            let from = by_fp.get(&fp).cloned().unwrap_or_default();
+            let actions = control.on_drag_query(&from);
+            dispatch(control, actions, peers, apply_tx, highlight);
+        }
         Msg::FileOffer(offer) => {
             let from = by_fp
                 .get(&peer_fp(&conn).unwrap_or([0; 32]))
@@ -953,8 +964,10 @@ fn deny(conn: &passany_core::Connection, reason: u8) {
 }
 
 
-/// Drain the local input channel and keep only the latest Motion in each run of
-/// consecutive moves. Buttons/keys/wheel stay in order at motion boundaries.
+/// Drain the local input channel and merge each run of consecutive moves into
+/// one. Relative deltas are summed so no step is lost while driving a peer;
+/// the latest absolute position wins. Buttons/keys/wheel stay in order at
+/// motion boundaries.
 fn drain_local(rx: &mut UnboundedReceiver<LocalEv>, first: LocalEv) -> Vec<LocalEv> {
     let mut raw = vec![first];
     while let Ok(ev) = rx.try_recv() {
@@ -962,11 +975,22 @@ fn drain_local(rx: &mut UnboundedReceiver<LocalEv>, first: LocalEv) -> Vec<Local
     }
     let mut out = Vec::with_capacity(raw.len());
     for ev in raw {
-        match (out.last(), &ev) {
-            (Some(LocalEv::Motion { .. }), LocalEv::Motion { .. }) => {
+        match (out.last_mut(), ev) {
+            (
+                Some(LocalEv::Motion { delta: Some((px, py)), .. }),
+                LocalEv::Motion { x, y, delta: Some((dx, dy)) },
+            ) => {
+                let (sx, sy) = (*px + dx, *py + dy);
+                *out.last_mut().unwrap() = LocalEv::Motion {
+                    x,
+                    y,
+                    delta: Some((sx, sy)),
+                };
+            }
+            (Some(LocalEv::Motion { .. }), ev @ LocalEv::Motion { .. }) => {
                 *out.last_mut().unwrap() = ev;
             }
-            _ => out.push(ev),
+            (_, ev) => out.push(ev),
         }
     }
     out
@@ -2037,5 +2061,39 @@ mod tests {
         assert!(!saved.contains("trust="), "nothing pinned");
         assert!(saved.contains("secret_key=") && !saved.contains("secret=pw"));
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+}
+
+#[cfg(test)]
+mod drain_local_tests {
+    use super::*;
+
+    fn mv(x: f32, d: Option<(f32, f32)>) -> LocalEv {
+        LocalEv::Motion { x, y: 10.0, delta: d }
+    }
+
+    #[test]
+    fn relative_moves_are_summed_and_the_latest_position_kept() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for x in [2.0, 3.0] {
+            tx.send(mv(x, Some((1.0, -0.5)))).unwrap();
+        }
+        tx.send(LocalEv::Button { button: 0, down: true }).unwrap();
+        tx.send(mv(9.0, Some((5.0, 0.0)))).unwrap();
+        let out = drain_local(&mut rx, mv(1.0, Some((1.0, -0.5))));
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(matches!(out[0], LocalEv::Motion { x, delta: Some((3.0, -1.5)), .. } if x == 3.0));
+        assert!(matches!(out[1], LocalEv::Button { button: 0, down: true }));
+        assert!(matches!(out[2], LocalEv::Motion { x, delta: Some((5.0, 0.0)), .. } if x == 9.0));
+    }
+
+    #[test]
+    fn absolute_moves_keep_only_the_latest() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(mv(5.0, None)).unwrap();
+        tx.send(mv(7.0, None)).unwrap();
+        let out = drain_local(&mut rx, mv(1.0, None));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(matches!(out[0], LocalEv::Motion { x, delta: None, .. } if x == 7.0));
     }
 }

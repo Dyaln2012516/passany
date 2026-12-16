@@ -75,6 +75,9 @@ pub enum Apply {
         x: f32,
         y: f32,
     },
+    /// The driver left this machine with the (injected) left button held:
+    /// report an OS file drag in progress as LocalEv::DragFiles and cancel it.
+    QueryDrag,
 }
 
 #[derive(Clone, Debug)]

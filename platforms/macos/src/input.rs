@@ -12,6 +12,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
+use objc::rc::autoreleasepool;
 use core_graphics::display::{CGDisplay, CGDisplayBounds, CGDisplayPixelsWide};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
@@ -21,6 +22,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 use passany_core::keys::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 use passany_core::mouse::{DragMotion, MouseStep};
+use passany_core::pointer::Track;
 use passany_core::{Apply, Backend, LocalEv, PasteSlot, ScreenInfo};
 
 use crate::keys::{hid_from_mac, mac_from_hid};
@@ -29,9 +31,13 @@ use crate::pasteboard;
 static CAPTURE: AtomicBool = AtomicBool::new(false);
 /// Cursor is dissociated and hidden while this process is driving.
 static CURSOR_HELD: AtomicBool = AtomicBool::new(false);
-/// Warp target. A following move whose delta is this jump is the warp echo.
-static WARP_X: AtomicI64 = AtomicI64::new(i64::MIN);
-static WARP_Y: AtomicI64 = AtomicI64::new(i64::MIN);
+/// Follows the cursor so each hardware move yields its own motion (location
+/// minus where the cursor really was), whatever warps and posts happened.
+static TRACK: std::sync::Mutex<Track> = std::sync::Mutex::new(Track::new());
+/// While driving, re-park only after this much drift. The cursor is meant to be
+/// dissociated; when it is not, a 1px threshold warped after every sample and
+/// made each sample ambiguous. A long drift keeps the jump large and rare.
+const REPIN_PX: f64 = 200.0;
 /// Where the hidden cursor is pinned while driving a peer.
 static PARK_X: AtomicI64 = AtomicI64::new(i64::MIN);
 static PARK_Y: AtomicI64 = AtomicI64::new(i64::MIN);
@@ -47,6 +53,8 @@ static NEED_PIN: AtomicBool = AtomicBool::new(false);
 static DRAG_BASE: AtomicI64 = AtomicI64::new(0);
 /// Left button down as seen by our Session tap (Logi/virtual HID may not update CGEventSourceButtonState).
 static TAP_LEFT_DOWN: AtomicBool = AtomicBool::new(false);
+/// Tap asks the poll thread to refresh DRAG_PATHS (never do that IPC in the tap).
+static NEED_DRAG_REFRESH: AtomicBool = AtomicBool::new(false);
 /// Last remote Apply::Mouse / Key (ms). While fresh, poll skips pasteboard IPC under the backend lock.
 static REMOTE_ACTIVE_MS: AtomicI64 = AtomicI64::new(0);
 /// Cached file paths while a local Finder drag is in progress.
@@ -77,6 +85,10 @@ pub struct Mac {
     last_relief: Instant,
     board_count: i64,
     pending_drag: Option<Vec<std::path::PathBuf>>,
+    /// Drag pasteboard change count at the last injected left press.
+    remote_drag_base: i64,
+    /// Last point a peer placed the cursor at.
+    remote_xy: (f32, f32),
 }
 
 pub fn open() -> Host {
@@ -102,6 +114,8 @@ pub fn open() -> Host {
         last_relief: Instant::now(),
         board_count: -1,
         pending_drag: None,
+        remote_drag_base: -1,
+        remote_xy: (0.0, 0.0),
     };
     unsafe {
         malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
@@ -277,6 +291,7 @@ fn run_tap(tx: Sender<LocalEv>) {
         CGEventTapOptions::Default,
         events,
         |_proxy, kind, event| {
+            autoreleasepool(|| {
             if matches!(
                 kind,
                 CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
@@ -290,13 +305,9 @@ fn run_tap(tx: Sender<LocalEv>) {
             {
                 return Some(event.clone());
             }
-            if is_move(kind) && take_warp_echo(event) {
-                return if CAPTURE.load(Ordering::Relaxed) {
-                    None
-                } else {
-                    Some(event.clone())
-                };
-            }
+            // Motion from position, not the delta field: the delta also
+            // carries every warp and posted move as an "echo".
+            let motion = if is_move(kind) { Some(track_motion(event)) } else { None };
             if matches!(kind, CGEventType::LeftMouseDown) {
                 TAP_LEFT_DOWN.store(true, Ordering::SeqCst);
                 if !CAPTURE.load(Ordering::Relaxed) {
@@ -314,10 +325,13 @@ fn run_tap(tx: Sender<LocalEv>) {
                     }
                 }
             }
+            // Never do pasteboard IPC in the tap callback: a slow call gets the
+            // tap disabled by macOS (timeout), after which Mac input stops crossing
+            // until something re-enables it. Poll refreshes the cache instead.
             if !CAPTURE.load(Ordering::Relaxed) && TAP_LEFT_DOWN.load(Ordering::Relaxed) {
-                refresh_drag_cache();
+                NEED_DRAG_REFRESH.store(true, Ordering::Relaxed);
             }
-            if let Some(ev) = translate(kind, event) {
+            if let Some(ev) = translate(kind, event, motion) {
                 if let Err(ev) = passany_core::emit(ev) {
                     let _ = tx.send(ev);
                 }
@@ -336,6 +350,7 @@ fn run_tap(tx: Sender<LocalEv>) {
             } else {
                 Some(event.clone())
             }
+            })
         },
     ) else {
         return;
@@ -355,7 +370,7 @@ fn run_tap(tx: Sender<LocalEv>) {
     }
 }
 
-fn translate(kind: CGEventType, event: &CGEvent) -> Option<LocalEv> {
+fn translate(kind: CGEventType, event: &CGEvent, motion: Option<(f32, f32)>) -> Option<LocalEv> {
     let loc = event.location();
     match kind {
         CGEventType::MouseMoved
@@ -364,6 +379,9 @@ fn translate(kind: CGEventType, event: &CGEvent) -> Option<LocalEv> {
         | CGEventType::OtherMouseDragged => {
             let x = loc.x as f32;
             let y = loc.y as f32;
+            // Trackpads and Bluetooth mice moving slowly really do report 0 here
+            // on many samples (sub-pixel motion). CGGetLastMouseDelta is no
+            // substitute: it does not track tap events and can return a stale jump.
             let dx = event
                 .get_integer_value_field(core_graphics::event::EventField::MOUSE_EVENT_DELTA_X)
                 as f32;
@@ -373,7 +391,7 @@ fn translate(kind: CGEventType, event: &CGEvent) -> Option<LocalEv> {
             Some(LocalEv::Motion {
                 x,
                 y,
-                delta: Some((dx, dy)),
+                delta: Some(motion.unwrap_or((dx, dy))),
             })
         }
         CGEventType::LeftMouseDown => Some(LocalEv::Button {
@@ -505,7 +523,7 @@ fn active_file_drag() -> Option<Vec<std::path::PathBuf>> {
     if !held {
         return None;
     }
-    refresh_drag_cache();
+    autoreleasepool(|| refresh_drag_cache());
     let cached = DRAG_PATHS
         .lock()
         .ok()
@@ -561,20 +579,20 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// True when the cursor has left the park point by more than a pixel.
-pub(crate) fn drifted(loc: (f64, f64), park: (i64, i64)) -> bool {
+/// True when the cursor has wandered REPIN_PX or more from park.
+pub(crate) fn far_from_park(loc: (f64, f64), park: (i64, i64)) -> bool {
     if park.0 == i64::MIN || park.1 == i64::MIN {
         return false;
     }
-    (loc.0 - park.0 as f64).abs() > 1.0 || (loc.1 - park.1 as f64).abs() > 1.0
+    (loc.0 - park.0 as f64).abs() >= REPIN_PX || (loc.1 - park.1 as f64).abs() >= REPIN_PX
 }
 
-/// While driving, keep the local cursor glued to park. Dissociation should
+/// While driving, keep the local cursor near park. Dissociation should
 /// already stop it, but it can be reset behind our back, so re-assert it
 /// and warp back whenever a move shows the cursor wandered.
 fn pin_to_park(loc: CGPoint) {
     let park = (PARK_X.load(Ordering::SeqCst), PARK_Y.load(Ordering::SeqCst));
-    if drifted((loc.x, loc.y), park) {
+    if far_from_park((loc.x, loc.y), park) {
         // A warp from inside the tap callback is overwritten when the window
         // server finishes with this event, so the input thread does it next.
         NEED_PIN.store(true, Ordering::SeqCst);
@@ -597,6 +615,9 @@ fn repin() {
 
 /// Periodic re-assert from the input thread while captured.
 fn keep_held() {
+    // Always poke the tap: if macOS disabled it while we were local, Capture
+    // never runs and the Mac mouse would permanently fail to cross.
+    reenable_tap();
     if !CURSOR_HELD.load(Ordering::SeqCst) {
         return;
     }
@@ -606,7 +627,6 @@ fn keep_held() {
     }
     LAST_ASSERT_MS.store(now, Ordering::SeqCst);
     let _ = CGDisplay::associate_mouse_and_mouse_cursor_position(false);
-    reenable_tap();
 }
 
 /// CGDisplayHideCursor is ignored for an app that is not frontmost unless
@@ -657,40 +677,49 @@ fn release_cursor() {
     }
     let _ = CGDisplay::associate_mouse_and_mouse_cursor_position(true);
     let _ = CGDisplay::main().show_cursor();
-    WARP_X.store(i64::MIN, Ordering::SeqCst);
-    WARP_Y.store(i64::MIN, Ordering::SeqCst);
+    // TRACK keeps the pending return warp: the next hardware move is read
+    // against it, so it cannot look like an outward push back across the edge.
 }
 
 fn warp_cursor(x: f32, y: f32) {
-    // Remember the jump so the one event a warp can still deliver is not
-    // treated as a relative delta. Events we post ourselves carry PASSANY_MARK.
-    WARP_X.store(x as i64, Ordering::SeqCst);
-    WARP_Y.store(y as i64, Ordering::SeqCst);
+    // Record the move before making it, so a sample racing the warp is read
+    // against the right spot. Events we post ourselves carry PASSANY_MARK.
+    relocate(x, y);
     let _ = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x as f64, y as f64));
 }
 
-fn take_warp_echo(event: &CGEvent) -> bool {
-    let wx = WARP_X.load(Ordering::SeqCst);
-    let wy = WARP_Y.load(Ordering::SeqCst);
-    if wx == i64::MIN && wy == i64::MIN {
-        return false;
+/// We moved the cursor (warp, or a posted event at x,y).
+fn relocate(x: f32, y: f32) {
+    if let Ok(mut t) = TRACK.lock() {
+        t.relocated((x as f64, y as f64));
     }
-    let dx = event.get_integer_value_field(core_graphics::event::EventField::MOUSE_EVENT_DELTA_X);
-    let dy = event.get_integer_value_field(core_graphics::event::EventField::MOUSE_EVENT_DELTA_Y);
+}
+
+/// Motion of one hardware move. macOS's delta field is "this location minus
+/// the previous hardware location", so after a warp or a posted move it carries
+/// that jump (+194,-43; edge to park about -860). Subtracting it from the
+/// delta misread ordinary samples, so motion comes from positions instead.
+/// Location minus where the cursor really
+/// was has no echo; the delta is used only when the location is frozen
+/// (dissociated, or clamped at a screen edge). The delta field is rewritten
+/// too, so local apps see the same echo-free motion.
+fn track_motion(event: &CGEvent) -> (f32, f32) {
+    use core_graphics::event::EventField;
     let loc = event.location();
-    let near = (loc.x - wx as f64).abs() <= 2.0 && (loc.y - wy as f64).abs() <= 2.0;
-    let jump = dx.abs() > 2 || dy.abs() > 2;
-    if near && jump {
-        WARP_X.store(i64::MIN, Ordering::SeqCst);
-        WARP_Y.store(i64::MIN, Ordering::SeqCst);
-        true
-    } else if !near {
-        WARP_X.store(i64::MIN, Ordering::SeqCst);
-        WARP_Y.store(i64::MIN, Ordering::SeqCst);
-        false
-    } else {
-        false
+    let raw = (
+        event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X),
+        event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y),
+    );
+    let m = match TRACK.lock() {
+        Ok(mut t) => t.sample((loc.x, loc.y), (raw.0 as f64, raw.1 as f64)),
+        Err(_) => (raw.0 as f64, raw.1 as f64),
+    };
+    let rounded = (m.0.round() as i64, m.1.round() as i64);
+    if rounded != raw {
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, rounded.0);
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, rounded.1);
     }
+    (m.0 as f32, m.1 as f32)
 }
 
 fn tag(event: &CGEvent) {
@@ -862,6 +891,8 @@ fn post_mouse(x: f32, y: f32, kind: CGEventType, button: CGMouseButton, button_n
         );
     }
     tag(&event);
+    // The posted event moves the cursor: the next hardware sample is relative to x,y.
+    relocate(x, y);
     event.post(CGEventTapLocation::HID);
 }
 
@@ -951,6 +982,11 @@ impl Backend for Mac {
     }
 
     fn poll(&mut self, wait: Duration) -> Vec<LocalEv> {
+        // Re-enable a timed-out tap whether or not we are capturing.
+        reenable_tap();
+        if NEED_DRAG_REFRESH.swap(false, Ordering::Relaxed) {
+            autoreleasepool(|| refresh_drag_cache());
+        }
         if CAPTURE.load(Ordering::Relaxed) {
             keep_held();
             repin();
@@ -976,18 +1012,20 @@ impl Backend for Mac {
         // Skip while a peer is actively injecting — apply shares this mutex.
         if !remote_recent() && self.last_board.elapsed() >= Duration::from_millis(400) {
             self.last_board = Instant::now();
-            // Only read the contents (maybe a big image) when they changed.
-            let count = pasteboard::change_count();
-            if count == self.board_count {
-                return out;
-            }
-            self.board_count = count;
-            if let Some(clip) = pasteboard::read() {
-                out.push(LocalEv::Clipboard(clip));
-            }
-            if let Some(paths) = pasteboard::read_files() {
-                out.push(LocalEv::Files(paths));
-            }
+            autoreleasepool(|| {
+                // Only read the contents (maybe a big image) when they changed.
+                let count = pasteboard::change_count();
+                if count == self.board_count {
+                    return;
+                }
+                self.board_count = count;
+                if let Some(clip) = pasteboard::read() {
+                    out.push(LocalEv::Clipboard(clip));
+                }
+                if let Some(paths) = pasteboard::read_files() {
+                    out.push(LocalEv::Files(paths));
+                }
+            });
         }
         out
     }
@@ -997,98 +1035,147 @@ impl Backend for Mac {
     }
 
     fn apply(&mut self, ev: Apply) {
-        match ev {
-            Apply::Capture(on) => {
-                let was = CAPTURE.swap(on, Ordering::SeqCst);
-                if on && !was {
-                    if let Some(paths) = active_file_drag() {
-                        // Prefer the sink (same as Windows) so DragFiles beats
-                        // a synthetic mouse-up from cancelling Finder's drag.
-                        match passany_core::emit(LocalEv::DragFiles {
-                            paths: paths.clone(),
-                        }) {
-                            Ok(()) => {}
-                            Err(LocalEv::DragFiles { paths }) => {
-                                self.pending_drag = Some(paths);
+        // The apply thread posts CGEvents (SLEventPost encodes each into an
+        // autoreleased CFData); without a pool on this background thread they leak.
+        autoreleasepool(|| {
+            match ev {
+                Apply::Capture(on) => {
+                    let was = CAPTURE.swap(on, Ordering::SeqCst);
+                    if on {
+                        // A swallowed mouse-up while captured used to leave this set,
+                        // and the next local session would pasteboard-thrash in the tap.
+                        TAP_LEFT_DOWN.store(false, Ordering::SeqCst);
+                        NEED_DRAG_REFRESH.store(false, Ordering::SeqCst);
+                    }
+                    if on && !was {
+                        if let Some(paths) = active_file_drag() {
+                            // Prefer the sink (same as Windows) so DragFiles beats
+                            // a synthetic mouse-up from cancelling Finder's drag.
+                            match passany_core::emit(LocalEv::DragFiles {
+                                paths: paths.clone(),
+                            }) {
+                                Ok(()) => {}
+                                Err(LocalEv::DragFiles { paths }) => {
+                                    self.pending_drag = Some(paths);
+                                }
+                                Err(_) => self.pending_drag = Some(paths),
                             }
-                            Err(_) => self.pending_drag = Some(paths),
-                        }
-                        passany_core::INPUT_WAKE.notify();
-                        // Cancel the local Finder drag. Its mouse-up is
-                        // swallowed while captured, so it would hang, or drop
-                        // onto whatever sits under the parked cursor.
-                        post_key(passany_core::keys::HID_ESCAPE, true);
-                        post_key(passany_core::keys::HID_ESCAPE, false);
-                    }
-                }
-                if on {
-                    hold_cursor();
-                } else {
-                    release_cursor();
-                }
-            }
-            Apply::Warp { x, y } => {
-                if CAPTURE.load(Ordering::SeqCst) {
-                    PARK_X.store(x as i64, Ordering::SeqCst);
-                    PARK_Y.store(y as i64, Ordering::SeqCst);
-                }
-                warp_cursor(x, y);
-            }
-            Apply::Mouse {
-                x,
-                y,
-                buttons,
-                wheel,
-                wheel_h,
-            } => {
-                note_remote_activity();
-                let mut step_buf = [passany_core::mouse::MouseStep::Move(passany_core::mouse::DragMotion::MouseMoved); 12];
-                let n = passany_core::mouse::mouse_steps_fill(self.buttons, buttons, wheel, wheel_h, &mut step_buf);
-                for &step in &step_buf[..n] {
-                    match step {
-                        MouseStep::Down(bit) => {
-                            let (kind, button, number) = button_event(bit, true);
-                            post_mouse(x, y, kind, button, number);
-                        }
-                        MouseStep::Up(bit) => {
-                            let (kind, button, number) = button_event(bit, false);
-                            post_mouse(x, y, kind, button, number);
-                        }
-                        MouseStep::Move(motion) => {
-                            let (kind, button) = drag_event(motion);
-                            let number = match motion {
-                                DragMotion::OtherMouseDragged => 2,
-                                DragMotion::RightMouseDragged => 1,
-                                _ => 0,
-                            };
-                            post_mouse(x, y, kind, button, number);
-                        }
-                        MouseStep::Scroll { delta, horizontal } => {
-                            post_scroll(delta, horizontal)
+                            passany_core::INPUT_WAKE.notify();
+                            // Cancel the local Finder drag. Its mouse-up is
+                            // swallowed while captured, so it would hang, or drop
+                            // onto whatever sits under the parked cursor.
+                            post_key(passany_core::keys::HID_ESCAPE, true);
+                            post_key(passany_core::keys::HID_ESCAPE, false);
                         }
                     }
+                    if on {
+                        hold_cursor();
+                    } else {
+                        release_cursor();
+                    }
                 }
-                self.buttons = buttons;
+                Apply::Warp { x, y } => {
+                    if CAPTURE.load(Ordering::SeqCst) {
+                        PARK_X.store(x as i64, Ordering::SeqCst);
+                        PARK_Y.store(y as i64, Ordering::SeqCst);
+                    }
+                    warp_cursor(x, y);
+                }
+                Apply::Mouse {
+                    x,
+                    y,
+                    buttons,
+                    wheel,
+                    wheel_h,
+                } => {
+                    note_remote_activity();
+                    let mut step_buf = [passany_core::mouse::MouseStep::Move(passany_core::mouse::DragMotion::MouseMoved); 12];
+                    let n = passany_core::mouse::mouse_steps_fill(self.buttons, buttons, wheel, wheel_h, &mut step_buf);
+                    for &step in &step_buf[..n] {
+                        match step {
+                            MouseStep::Down(bit) => {
+                                if bit == 0 {
+                                    // A Finder drag started by the driver bumps this.
+                                    self.remote_drag_base = pasteboard::drag_count();
+                                }
+                                let (kind, button, number) = button_event(bit, true);
+                                post_mouse(x, y, kind, button, number);
+                            }
+                            MouseStep::Up(bit) => {
+                                let (kind, button, number) = button_event(bit, false);
+                                post_mouse(x, y, kind, button, number);
+                            }
+                            MouseStep::Move(motion) => {
+                                let (kind, button) = drag_event(motion);
+                                let number = match motion {
+                                    DragMotion::OtherMouseDragged => 2,
+                                    DragMotion::RightMouseDragged => 1,
+                                    _ => 0,
+                                };
+                                post_mouse(x, y, kind, button, number);
+                            }
+                            MouseStep::Scroll { delta, horizontal } => {
+                                post_scroll(delta, horizontal)
+                            }
+                        }
+                    }
+                    self.buttons = buttons;
+                    self.remote_xy = (x, y);
+                }
+                Apply::QueryDrag => {
+                    // The driver took the cursor back while our injected left
+                    // button was held. Hand over a Finder drag that began after
+                    // that press, then cancel it here.
+                    if self.buttons & 1 == 0 {
+                        return;
+                    }
+                    let paths = if pasteboard::drag_count() == self.remote_drag_base {
+                        Vec::new()
+                    } else {
+                        pasteboard::drag_files()
+                    };
+                    if paths.is_empty() {
+                        return;
+                    }
+                    match passany_core::emit(LocalEv::DragFiles { paths }) {
+                        Ok(()) => {}
+                        Err(LocalEv::DragFiles { paths }) => self.pending_drag = Some(paths),
+                        Err(_) => {}
+                    }
+                    passany_core::INPUT_WAKE.notify();
+                    post_key(passany_core::keys::HID_ESCAPE, true);
+                    post_key(passany_core::keys::HID_ESCAPE, false);
+                    // Let the injected button go once Finder has left its drag
+                    // loop, so the cancelled drag cannot drop anything here.
+                    let (x, y) = self.remote_xy;
+                    self.buttons &= !1;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(150));
+                        autoreleasepool(|| {
+                            post_mouse(x, y, CGEventType::LeftMouseUp, CGMouseButton::Left, 0)
+                        });
+                    });
+                }
+                Apply::Key { hid, down } => {
+                    note_remote_activity();
+                    post_key(hid, down);
+                }
+                Apply::Clipboard(clip) => pasteboard::write(&clip),
+                Apply::ArmFiles { id, names } => {
+                    pasteboard::arm_files(id, &names);
+                    let tx = self.paste_tx.clone();
+                    let slot = self.paste_slot.clone();
+                    pasteboard::on_paste(move || {
+                        let _ = tx.send(id);
+                        slot.wait()
+                    });
+                }
+                Apply::DropFiles { paths, x, y } => {
+                    // Moving a big file across volumes takes a while; keep input flowing.
+                    std::thread::spawn(move || crate::drop::place_drop(&paths, x, y));
+                }
             }
-            Apply::Key { hid, down } => {
-                note_remote_activity();
-                post_key(hid, down);
-            }
-            Apply::Clipboard(clip) => pasteboard::write(&clip),
-            Apply::ArmFiles { id, names } => {
-                pasteboard::arm_files(id, &names);
-                let tx = self.paste_tx.clone();
-                let slot = self.paste_slot.clone();
-                pasteboard::on_paste(move || {
-                    let _ = tx.send(id);
-                    slot.wait()
-                });
-            }
-            Apply::DropFiles { paths, x, y } => {
-                // Moving a big file across volumes takes a while; keep input flowing.
-                std::thread::spawn(move || crate::drop::place_drop(&paths, x, y));
-            }
-        }
+        });
     }
 
     fn permissions(&self) -> String {
@@ -1107,17 +1194,15 @@ extern "C" {
 
 #[cfg(test)]
 mod tests {
-    use super::drifted;
+    use super::far_from_park;
 
     #[test]
-    fn drift_is_more_than_a_pixel_from_park() {
-        assert!(!drifted((720.0, 450.0), (720, 450)));
-        assert!(!drifted((721.0, 449.0), (720, 450)));
-        assert!(drifted((723.0, 450.0), (720, 450)));
-        assert!(drifted((720.0, 400.0), (720, 450)));
-        assert!(
-            !drifted((0.0, 0.0), (i64::MIN, i64::MIN)),
-            "no park, no pin"
-        );
+    fn repin_waits_for_a_long_drift() {
+        // Recorded: samples 3-80px from park were each warped back by a 1px rule.
+        assert!(!far_from_park((942.4, 544.6), (864, 558)));
+        assert!(!far_from_park((1063.0, 558.0), (864, 558)));
+        assert!(far_from_park((1064.0, 558.0), (864, 558)));
+        assert!(far_from_park((864.0, 300.0), (864, 558)));
+        assert!(!far_from_park((0.0, 0.0), (i64::MIN, i64::MIN)));
     }
 }

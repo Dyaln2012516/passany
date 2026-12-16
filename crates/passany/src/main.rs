@@ -396,10 +396,16 @@ fn main() {
     {
         // winit can restore APPWINDOW after the first style pass; hit it a few times.
         let hwnd = main_hwnd;
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ticks_t = ticks.clone();
         taskbar_timer.start(
             TimerMode::Repeated,
             Duration::from_millis(150),
             move || {
+                // Stop after ~6s; recreating ITaskbarList forever is pure churn.
+                if ticks_t.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 40 {
+                    return;
+                }
                 if hwnd != 0 {
                     passany_windows::skip_taskbar(hwnd);
                 } else {
@@ -512,7 +518,9 @@ fn drain_apply(rx: &std::sync::mpsc::Receiver<Apply>, first: Apply) -> Vec<Apply
     for cmd in raw {
         match cmd {
             Apply::Capture(false) => match out.last() {
-                Some(Apply::Capture(false) | Apply::Mouse { .. }) => {}
+                // A repeated release is redundant, but one after a move still
+                // has to run: that move may have been injected while driven.
+                Some(Apply::Capture(false)) => {}
                 _ => out.push(Apply::Capture(false)),
             },
             Apply::Mouse {
@@ -902,5 +910,31 @@ fn platform_open_permissions() {
     #[cfg(target_os = "windows")]
     {
         passany_windows::open_permission_settings();
+    }
+}
+
+#[cfg(test)]
+mod drain_apply_tests {
+    use super::*;
+
+    fn mouse(x: f32) -> Apply {
+        Apply::Mouse { x, y: 1.0, buttons: 0, wheel: 0, wheel_h: 0 }
+    }
+
+    #[test]
+    fn capture_false_after_a_move_is_kept() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Apply::Capture(false)).unwrap();
+        tx.send(Apply::Capture(false)).unwrap();
+        let out = drain_apply(&rx, mouse(1.0));
+        assert!(matches!(out.as_slice(), [Apply::Mouse { .. }, Apply::Capture(false)]), "{out:?}");
+    }
+
+    #[test]
+    fn repeated_capture_false_is_collapsed() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Apply::Capture(false)).unwrap();
+        let out = drain_apply(&rx, Apply::Capture(false));
+        assert_eq!(out.len(), 1, "{out:?}");
     }
 }

@@ -318,11 +318,22 @@ fn ns_string(text: &str) -> Option<*mut Object> {
 }
 
 fn drag_board() -> *mut Object {
+    // Cache the drag pasteboard. Recreating the name NSString on every mouse-move
+    // while the button is held floods autoreleased objects on the tap thread.
+    static DRAG_PB: OnceLock<usize> = OnceLock::new();
+    if let Some(&p) = DRAG_PB.get() {
+        return p as *mut Object;
+    }
     unsafe {
         let Some(name) = ns_string("Apple CFPasteboard drag") else {
             return std::ptr::null_mut();
         };
-        msg_send![class!(NSPasteboard), pasteboardWithName: name]
+        let pb: *mut Object = msg_send![class!(NSPasteboard), pasteboardWithName: name];
+        if !pb.is_null() {
+            let _: *mut Object = msg_send![pb, retain];
+            let _ = DRAG_PB.set(pb as usize);
+        }
+        pb
     }
 }
 

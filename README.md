@@ -139,11 +139,25 @@ Settings, the certificate and paired peers live in:
 | Linux | `$XDG_CONFIG_HOME/passany` |
 | Portable | `passany-data` next to the executable, if that folder exists |
 
-`passany.conf` is plain text. Besides what the UI writes, you can pin a neighbour explicitly, which wins over the canvas layout:
+Set `PASSANY_CONFIG` to use a different folder.
+
+`passany.conf` is plain text, one `key=value` per line (`#` starts a comment). The UI writes most of it; these are the keys you may want to edit or check by hand:
+
+| Key | Meaning |
+| --- | --- |
+| `name=…` | This device's name, as shown on the other machines. |
+| `map_modifiers=false` | Turn off the Cmd/Ctrl mapping (on by default). |
+| `lang=…` | UI language. |
+| `edge=<device> <left\|right\|top\|bottom> <device>` | Pin which neighbour lies past one edge of a device. This wins over the canvas layout. |
+| `manual=<host>:<port>` | A peer to contact directly, for networks where mDNS discovery doesn't work. |
+
+Example:
 
 ```
 edge=laptop right desktop
 ```
+
+The file also holds the pairing code, the secret in derived (Argon2id) form, and the paired peers. Don't copy it to another machine or publish it.
 
 ## Troubleshooting
 

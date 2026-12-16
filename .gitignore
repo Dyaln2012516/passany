@@ -7,3 +7,5 @@
 /dist
 **/*.rs.bk
 .DS_Store
+._*
+*.log

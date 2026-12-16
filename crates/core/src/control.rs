@@ -73,7 +73,23 @@ pub struct Control {
     /// When the left button came up on the peer with no drag known yet. The
     /// files can arrive slightly later (the Explorer fallback is slow).
     late_up: Option<Instant>,
+    /// Driven side: the peer that took the cursor back mid-drag and asked
+    /// for the files being dragged here (see on_drag_query).
+    drag_back: Option<(String, Instant)>,
+    /// Local side: we took the cursor back from this peer with the left
+    /// button held, so a file drag there may be dropped here.
+    remote_drag: Option<(String, Instant)>,
+    /// That peer's DragOffer, held until the left button comes up here.
+    held_drop: Option<(String, Offer)>,
+    /// Last local cursor sample, and where a pulled-back drag was released.
+    local_pos: (f32, f32),
+    local_drop: Option<(f32, f32)>,
+    /// Left button came up here before the pulled-back offer arrived.
+    late_local_up: Option<Instant>,
 }
+
+/// How long a drag pulled back from a peer may stay pending.
+const REMOTE_DRAG_TTL: Duration = Duration::from_secs(60);
 
 impl Control {
     pub fn new(name: &str, os: OsKind) -> Self {
@@ -110,6 +126,12 @@ impl Control {
             driven_screen: 0,
             drag: None,
             late_up: None,
+            drag_back: None,
+            remote_drag: None,
+            held_drop: None,
+            local_pos: (0.0, 0.0),
+            local_drop: None,
+            late_local_up: None,
         }
     }
 
@@ -278,10 +300,9 @@ impl Control {
         self.on_pointer(x, y, None)
     }
 
-    /// `delta` is the platform's relative movement for this sample. Windows
-    /// leaves it empty: the captured cursor stays parked, so `x`/`y` are
-    /// `park + this packet`. macOS fills it from the event while captured,
-    /// because the absolute location is not a per-packet delta.
+    /// `delta` is the platform's movement for this sample, worked out from
+    /// where the cursor really was (see `pointer`). When a platform leaves it
+    /// empty while captured, `x`/`y` are taken as `park + this packet`.
     pub fn on_pointer(&mut self, x: f32, y: f32, delta: Option<(f32, f32)>) -> Vec<Action> {
         match self.mode.clone() {
             Mode::Driven => self.driven_motion(x, y),
@@ -305,6 +326,21 @@ impl Control {
         }
         if button == 0 && down {
             self.late_up = None;
+        }
+        if button == 0 && !down && matches!(self.mode, Mode::Local) {
+            // Released here after taking the cursor back from a peer mid-drag:
+            // this is where that peer's files are dropped.
+            if let Some((peer, at)) = self.remote_drag.take() {
+                if at.elapsed() < REMOTE_DRAG_TTL {
+                    self.local_drop = Some(self.local_pos);
+                    match self.held_drop.take() {
+                        Some((from, offer)) if from == peer => {
+                            return self.accept_drop(&from, offer);
+                        }
+                        _ => self.late_local_up = Some(Instant::now()),
+                    }
+                }
+            }
         }
         if button == 0 && !down {
             if let Mode::Driving(peer) = self.mode.clone() {
@@ -455,6 +491,12 @@ impl Control {
             return Vec::new();
         }
         let Mode::Driving(peer) = self.mode.clone() else {
+            // Files of a drag the driver pulled back from us (on_drag_query).
+            if let Some((peer, at)) = self.drag_back.take() {
+                if at.elapsed() < Duration::from_secs(5) {
+                    return self.offer_drag(&peer, paths);
+                }
+            }
             return Vec::new();
         };
         // The button already came up over there: the drop is due now.
@@ -482,13 +524,43 @@ impl Control {
         }
     }
 
-    /// Where the shared cursor last sat on this machine while driven.
+    /// Where received drag files land: the shared cursor's last point here
+    /// while driven, or where the left button came up after a drag was
+    /// pulled back from a peer.
     pub fn drop_point(&self) -> (f32, f32) {
-        self.anchor
+        match (&self.mode, self.local_drop) {
+            (Mode::Driven, _) | (_, None) => self.anchor,
+            (_, Some(at)) => at,
+        }
     }
 
-    /// The receiver of a drop pulls the files straight away.
+    /// The driver took the cursor back while our left button was held.
+    pub fn on_drag_query(&mut self, from: &str) -> Vec<Action> {
+        if self.paused || from.is_empty() {
+            return Vec::new();
+        }
+        self.drag_back = Some((from.to_string(), Instant::now()));
+        vec![Action::Apply(Apply::QueryDrag)]
+    }
+
+    /// The receiver of a drop pulls the files straight away, unless the drag
+    /// was pulled back here and the left button is still held.
     pub fn on_drag_offer(&mut self, from: &str, offer: Offer) -> Vec<Action> {
+        if !matches!(self.mode, Mode::Driven) {
+            let pulled = self
+                .remote_drag
+                .as_ref()
+                .is_some_and(|(p, at)| p == from && at.elapsed() < REMOTE_DRAG_TTL);
+            if pulled && self.buttons & 1 != 0 {
+                self.held_drop = Some((from.to_string(), offer));
+                return Vec::new();
+            }
+            self.late_local_up = None;
+        }
+        self.accept_drop(from, offer)
+    }
+
+    fn accept_drop(&mut self, from: &str, offer: Offer) -> Vec<Action> {
         let id = offer.id;
         self.offer_from = Some(from.to_string());
         self.pending_offer = Some(offer);
@@ -526,6 +598,7 @@ impl Control {
     }
 
     fn motion_local(&mut self, x: f32, y: f32, delta: Option<(f32, f32)>) -> Vec<Action> {
+        self.local_pos = (x, y);
         let screens = self.local_screens();
         if let Some(index) = screen_at(&screens, x, y) {
             self.local_active = (self.local.clone(), index);
@@ -563,6 +636,11 @@ impl Control {
         );
         let mut actions = self.release_in();
         self.mode = Mode::Driving(next.clone());
+        self.drag_back = None;
+        self.remote_drag = None;
+        self.held_drop = None;
+        self.local_drop = None;
+        self.late_local_up = None;
         self.mark_crossed();
         self.virt_screen = dest.index;
         self.virt_x = px;
@@ -592,9 +670,8 @@ impl Control {
     }
 
     fn motion_drive(&mut self, peer: String, dx: f32, dy: f32) -> Vec<Action> {
-        // `dx`/`dy` are this packet only. Windows derives them from the parked
-        // cursor. macOS passes the event's relative delta, so a cursor that
-        // has wandered away from park is not added again on every sample.
+        // `dx`/`dy` are this packet only (position-derived on both platforms),
+        // so a cursor that has wandered away from park is not added again.
         if dx.abs() < 0.01 && dy.abs() < 0.01 {
             return Vec::new();
         }
@@ -685,6 +762,15 @@ impl Control {
         if next == self.local {
             eprintln!("mode: edge {edge:?} back to local");
             self.drag = None;
+            if self.buttons & 1 != 0 {
+                // Left button still held: the peer may be dragging files that
+                // should land here. Ask it; the drop happens on our button-up.
+                self.remote_drag = Some((from.clone(), Instant::now()));
+                self.held_drop = None;
+                self.local_drop = None;
+                self.late_local_up = None;
+                actions.push(Action::Send(from.clone(), Msg::DragQuery));
+            }
             self.mode = Mode::Local;
             self.local_active = (self.local.clone(), 0);
             self.mark_crossed();
@@ -1510,6 +1596,67 @@ mod tests {
         assert!(reply.iter().any(
             |a| matches!(a, Action::Send(to, Msg::FileAccept { id }) if to == "mac" && *id == offer.id)
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drag_pulled_back_from_the_driven_peer_drops_here() {
+        let dir = std::env::temp_dir().join(format!("passany-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"a").unwrap();
+        // win drives mac (mac sits left of win), presses on mac, drags back.
+        let mut win = Control::new("win", OsKind::Windows);
+        win.set_local_screens(vec![screen(0, 1920, 1080)]);
+        win.upsert(&Hello {
+            version: crate::proto::VERSION,
+            name: "mac".into(),
+            os: OsKind::Mac,
+            code: String::new(),
+            proof: Vec::new(),
+            screens: vec![screen(0, 1440, 900)],
+        });
+        win.on_motion(0.0, 500.0);
+        assert_eq!(win.mode, Mode::Driving("mac".into()));
+        win.crossed_at = None;
+        win.on_button(0, true);
+        let back = win.on_pointer(0.0, 0.0, Some((4000.0, 0.0)));
+        assert_eq!(win.mode, Mode::Local);
+        assert!(back
+            .iter()
+            .any(|a| matches!(a, Action::Send(to, Msg::DragQuery) if to == "mac")));
+
+        let mut mac = Control::new("mac", OsKind::Mac);
+        mac.set_local_screens(vec![screen(0, 1440, 900)]);
+        mac.upsert(&Hello {
+            version: crate::proto::VERSION,
+            name: "win".into(),
+            os: OsKind::Windows,
+            code: String::new(),
+            proof: Vec::new(),
+            screens: vec![screen(0, 1920, 1080)],
+        });
+        mac.on_release_all();
+        let q = mac.on_drag_query("win");
+        assert!(q.iter().any(|a| matches!(a, Action::Apply(Apply::QueryDrag))));
+        let offer = mac
+            .on_drag_files(vec![dir.join("a.txt")])
+            .iter()
+            .find_map(|a| match a {
+                Action::Send(to, Msg::DragOffer(o)) if to == "win" => Some(o.clone()),
+                _ => None,
+            })
+            .expect("offer to the driver");
+
+        // Still held on win: nothing is pulled yet.
+        assert!(win.on_drag_offer("mac", offer.clone()).is_empty());
+        win.on_motion(700.0, 300.0);
+        let up = win.on_button(0, false);
+        assert!(up.iter().any(
+            |a| matches!(a, Action::Send(to, Msg::FileAccept { id }) if to == "mac" && *id == offer.id)
+        ));
+        assert_eq!(win.drop_point(), (700.0, 300.0));
+        assert!(mac.take_outgoing(offer.id).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
