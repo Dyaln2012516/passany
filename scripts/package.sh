@@ -8,6 +8,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+# Keep local build paths (cargo registry, rustup toolchain, this checkout) out of
+# the binaries by mapping them to neutral prefixes.
+remap_root=$(pwd -P)
+remap_cargo=$(cd "${CARGO_HOME:-$HOME/.cargo}" 2>/dev/null && pwd -P || echo "${CARGO_HOME:-$HOME/.cargo}")
+remap_rustup=$(cd "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null && pwd -P || echo "${RUSTUP_HOME:-$HOME/.rustup}")
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$remap_cargo=/cargo --remap-path-prefix=$remap_rustup=/rustup --remap-path-prefix=$remap_root=/build"
 cargo build --release -p passany
 
 if [ "$(uname -s)" != Darwin ]; then

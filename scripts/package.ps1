@@ -8,6 +8,17 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+# Keep local build paths (cargo registry, rustup toolchain, this checkout) out of
+# the binaries by mapping them to neutral prefixes.
+$remapCargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$remapRustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+$remapRoot = (Get-Location).ProviderPath
+$remapFlags = "--remap-path-prefix=$remapCargo=/cargo --remap-path-prefix=$remapRustup=/rustup --remap-path-prefix=$remapRoot=/build"
+# rustc may record paths with forward slashes, so map that spelling as well.
+if ($remapRoot -like "*\*") {
+  $remapFlags += " --remap-path-prefix=$($remapCargo -replace '\\', '/')=/cargo --remap-path-prefix=$($remapRustup -replace '\\', '/')=/rustup --remap-path-prefix=$($remapRoot -replace '\\', '/')=/build"
+}
+$env:RUSTFLAGS = if ($env:RUSTFLAGS) { "$env:RUSTFLAGS $remapFlags" } else { $remapFlags }
 cargo build --release -p passany
 if ($LASTEXITCODE) { exit 1 }
 $env:PASSANY_PAYLOAD = (Resolve-Path "target\release\passany.exe").Path
