@@ -16,7 +16,7 @@ description = "macOS backend for passany"
 passany-core = { path = "../../crates/core", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-graphics = { version = "0.24", features = ["highsierra"] }
+core-graphics = { version = "0.25", features = ["highsierra"] }
 core-foundation = "0.10"
 objc = "0.2"
 libc = "0.2"
