@@ -46,7 +46,7 @@ PassAny 是一个软件 KVM。鼠标移出一台电脑的屏幕边缘，就到�
 | Windows | `PassAny-<ver>-portable.zip` | 解压即用，设置保存在 exe 旁的 `passany-data` 文件夹，不写注册表、不加防火墙规则。 |
 | macOS 11+ | `PassAny-<ver>.dmg` | 把 PassAny 拖进“应用程序”。 |
 
-暂时没有发布预编译版本，请按下文自行打包。
+可从[最新发布页](https://github.com/Dyaln2012516/passany/releases/latest)下载安装包：macOS 用 `PassAny-<ver>.dmg`，Windows 安装版用 `PassAny-Setup-<ver>.exe`，Windows 便携版用 `PassAny-<ver>-portable.zip`。也可以按下文自行打包。
 
 ## 快速上手
 

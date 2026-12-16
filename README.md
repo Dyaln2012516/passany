@@ -46,7 +46,7 @@ PassAny is a software KVM. Push the pointer off the edge of one screen and it sh
 | Windows | `PassAny-<ver>-portable.zip` | Unzip and run. Settings stay in `passany-data` next to the exe; no registry, no firewall rule. |
 | macOS 11+ | `PassAny-<ver>.dmg` | Drag PassAny into Applications. |
 
-There are no prebuilt releases yet; build the packages yourself (see below).
+Download the latest packages from the [latest release](https://github.com/Dyaln2012516/passany/releases/latest): `PassAny-<ver>.dmg` for macOS, `PassAny-Setup-<ver>.exe` for the Windows installer, and `PassAny-<ver>-portable.zip` for the Windows portable build. You can also build the packages yourself (see below).
 
 ## Quick start
 
