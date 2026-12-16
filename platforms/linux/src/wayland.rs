@@ -146,6 +146,8 @@ fn worker(
                 Apply::ArmFiles { id, .. } => {
                     crate::wlclip::offer(id, clip_tx.clone(), clip_slot.clone());
                 }
+                // Dropping files and handing off a file drag are not implemented on Linux yet.
+                Apply::DropFiles { .. } | Apply::QueryDrag => {}
             }
         }
         if clip_at.elapsed() > Duration::from_millis(400) {

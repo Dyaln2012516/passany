@@ -518,6 +518,8 @@ impl Backend for X11 {
                 self.put(self.utf8, self.utf8, text.as_bytes());
                 self.own_selection();
             }
+            // Dropping files and handing off a file drag are not implemented on Linux yet.
+            Apply::DropFiles { .. } | Apply::QueryDrag => {}
         }
         let _ = self.conn.flush();
     }
