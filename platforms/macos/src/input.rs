@@ -57,11 +57,6 @@ static TAP_LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static NEED_DRAG_REFRESH: AtomicBool = AtomicBool::new(false);
 /// Last remote Apply::Mouse / Key (ms). While fresh, poll skips pasteboard IPC under the backend lock.
 static REMOTE_ACTIVE_MS: AtomicI64 = AtomicI64::new(0);
-/// Positions of mouse events posted by the apply thread. A few macOS input
-/// paths drop EVENT_SOURCE_USER_DATA before the event tap sees the event, so
-/// the tap also matches a recent injected position as a fallback. Without
-/// this, an injected move can look like local input and reclaim the cursor.
-static REMOTE_POSTS: std::sync::Mutex<Vec<(f64, f64, Instant)>> = std::sync::Mutex::new(Vec::new());
 /// Cached file paths while a local Finder drag is in progress.
 static DRAG_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 /// Click-count state for injected mouse downs/ups (macOS double/triple click).
@@ -310,9 +305,6 @@ fn run_tap(tx: Sender<LocalEv>) {
                 {
                     return Some(event.clone());
                 }
-                if is_mouse_event(kind) && is_recent_remote_post(event.location()) {
-                    return Some(event.clone());
-                }
                 // Motion from position, not the delta field: the delta also
                 // carries every warp and posted move as an "echo".
                 let motion = if is_move(kind) {
@@ -514,19 +506,6 @@ fn is_move(kind: CGEventType) -> bool {
     )
 }
 
-fn is_mouse_event(kind: CGEventType) -> bool {
-    is_move(kind)
-        || matches!(
-            kind,
-            CGEventType::LeftMouseDown
-                | CGEventType::LeftMouseUp
-                | CGEventType::RightMouseDown
-                | CGEventType::RightMouseUp
-                | CGEventType::OtherMouseDown
-                | CGEventType::OtherMouseUp
-        )
-}
-
 fn install_exit_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| unsafe {
@@ -706,7 +685,6 @@ fn warp_cursor(x: f32, y: f32) {
     // Record the move before making it, so a sample racing the warp is read
     // against the right spot. Events we post ourselves carry PASSANY_MARK.
     relocate(x, y);
-    remember_remote_post(x, y);
     let _ = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x as f64, y as f64));
 }
 
@@ -770,33 +748,6 @@ fn event_source() -> Option<CGEventSource> {
 
 fn note_remote_activity() {
     REMOTE_ACTIVE_MS.store(now_ms(), Ordering::Relaxed);
-}
-
-const REMOTE_POST_TTL: Duration = Duration::from_millis(500);
-const REMOTE_POST_SLOP: f64 = 2.5;
-
-fn remember_remote_post(x: f32, y: f32) {
-    let Ok(mut posts) = REMOTE_POSTS.lock() else {
-        return;
-    };
-    let now = Instant::now();
-    posts.retain(|(_, _, at)| now.saturating_duration_since(*at) < REMOTE_POST_TTL);
-    posts.push((x as f64, y as f64, now));
-}
-
-fn is_recent_remote_post(location: CGPoint) -> bool {
-    let Ok(mut posts) = REMOTE_POSTS.lock() else {
-        return false;
-    };
-    let now = Instant::now();
-    posts.retain(|(_, _, at)| now.saturating_duration_since(*at) < REMOTE_POST_TTL);
-    let Some(index) = posts.iter().position(|(x, y, _)| {
-        (location.x - *x).abs() <= REMOTE_POST_SLOP && (location.y - *y).abs() <= REMOTE_POST_SLOP
-    }) else {
-        return false;
-    };
-    posts.remove(index);
-    true
 }
 
 fn remote_recent() -> bool {
@@ -942,7 +893,6 @@ fn post_mouse(x: f32, y: f32, kind: CGEventType, button: CGMouseButton, button_n
     tag(&event);
     // The posted event moves the cursor: the next hardware sample is relative to x,y.
     relocate(x, y);
-    remember_remote_post(x, y);
     event.post(CGEventTapLocation::HID);
 }
 
