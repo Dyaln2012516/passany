@@ -74,6 +74,10 @@ export component Setup inherits Window {
     title: "PassAny Setup";
     icon: @image-url("../../passany/assets/icon.png");
     no-frame: true;
+    // Windows 7's DirectWrite implementation does not expose the newer font
+    // fallback interface used by Slint. Keep a CJK-capable Windows family as
+    // the primary font so Chinese installer labels remain renderable there.
+    default-font-family: "Microsoft YaHei";
     width: 640px;
     height: 396px;
     background: #ffffff;

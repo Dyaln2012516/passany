@@ -16,7 +16,7 @@ members = [
 default-members = ["crates/core", "crates/passany"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["猛码 (mengma)"]
@@ -34,6 +34,11 @@ mdns-sd = "0.13"
 getrandom = "0.2"
 spake2 = "0.4"
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+
+[patch.crates-io]
+# Win7's Winsock can reject optional ECN receive socket options. Keep the
+# vendored Quinn UDP backend alive without ECN metadata in that case.
+quinn-udp = { path = "vendor/quinn-udp" }
 
 [profile.release]
 strip = true

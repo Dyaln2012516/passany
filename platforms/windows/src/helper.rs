@@ -15,11 +15,11 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{ITaskbarList, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, EnumWindows, GetWindowLongPtrW, GetWindowLongW, GetWindowTextW,
-    GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, WM_SIZE, WM_SYSCOMMAND, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX,
+    BringWindowToTop, CallWindowProcW, EnumWindows, GetWindowLongPtrW, GetWindowLongW,
+    GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
+    SW_SHOWNORMAL, WM_SIZE, WM_SYSCOMMAND, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
 };
 
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -161,6 +161,31 @@ pub fn skip_taskbar_this_process() {
     unsafe {
         let _ = EnumWindows(Some(enum_skip_cb), LPARAM(pid as isize));
     }
+}
+
+/// Raise the existing PassAny window when a second launch is attempted.
+pub fn activate_existing_window() -> bool {
+    let mut found = false;
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_activate_cb),
+            LPARAM((&mut found as *mut bool).cast::<()>() as isize),
+        );
+    }
+    found
+}
+
+unsafe extern "system" fn enum_activate_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let mut buf = [0u16; 64];
+    let n = GetWindowTextW(hwnd, &mut buf);
+    if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "PassAny" {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        *(lparam.0 as *mut bool) = true;
+        return BOOL(0);
+    }
+    BOOL(1)
 }
 
 unsafe extern "system" fn enum_skip_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {

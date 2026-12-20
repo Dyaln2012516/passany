@@ -43,8 +43,8 @@ PassAny 是一个软件 KVM。鼠标移出一台电脑的屏幕边缘，就到�
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | `PassAny-Setup-<ver>.exe` | 按用户安装到 `%LOCALAPPDATA%\Programs\PassAny`，创建快捷方式、开机启动并添加入站防火墙规则。 |
-| Windows | `PassAny-<ver>-portable.zip` | 解压即用，设置保存在 exe 旁的 `passany-data` 文件夹，不写注册表、不加防火墙规则。 |
+| Windows 7 SP1 或更高版本（64 位） | `PassAny-Setup-<ver>.exe` | 按用户安装到 `%LOCALAPPDATA%\Programs\PassAny`，创建快捷方式、开机启动并添加入站防火墙规则。 |
+| Windows 7 SP1 或更高版本（64 位） | `PassAny-<ver>-portable.zip` | 解压即用，设置保存在 exe 旁的 `passany-data` 文件夹，不写注册表、不加防火墙规则。 |
 | macOS 11+ | `PassAny-<ver>.dmg` | 把 PassAny 拖进“应用程序”。 |
 
 可从[最新发布页](https://github.com/Dyaln2012516/passany/releases/latest)下载安装包：macOS 用 `PassAny-<ver>.dmg`，Windows 安装版用 `PassAny-Setup-<ver>.exe`，Windows 便携版用 `PassAny-<ver>-portable.zip`。也可以按下文自行打包。
@@ -66,7 +66,7 @@ PassAny 是一个软件 KVM。鼠标移出一台电脑的屏幕边缘，就到�
 
 - **双向 TLS + 证书固定**：每次安装生成独立证书，配对后双方固定对方的 SHA-256 指纹；陌生证书只能进入配对专用会话，20 秒内未配对即断开。
 - **SPAKE2 配对**：配对码和秘钥都不会在网络上传输，握手与 TLS 会话绑定，无法在其他连接上重放。
-- **秘钥只存 Argon2id 派生值**，以证书指纹加盐，磁盘上没有明文秘钥。
+- **配对使用 Argon2id 派生值**，以证书指纹加盐。为了重启后恢复界面，本机配置也会保存已设置的秘钥。
 - **限速**：同一地址失败 5 次后锁定 30 秒，之后逐次翻倍，最长 1 小时；另有全局上限，10 分钟内最多 20 次失败。
 - **只走局域网，没有服务器**：发现用 mDNS（`_passany._udp.local`），数据走 UDP 24800 上的 QUIC，不出你的网络。
 
@@ -122,9 +122,9 @@ cargo test
 ```
 
 ```powershell
-# Windows（输出 dist\windows\PassAny-Setup-<ver>.exe 和便携版 zip）
+# Windows（发布下一个补丁版本时加上 -BumpPatch）
 cargo test
-powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1 -BumpPatch
 ```
 
 钥匙串里有 Apple Development 或 Developer ID 证书时，`package.sh` 会用它签名（可用 `PASSANY_SIGN_ID` 指定），否则使用临时签名。签名稳定，更新后 macOS 权限就不会失效。
@@ -158,7 +158,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1
 edge=laptop right desktop
 ```
 
-文件里还保存着配对码、派生（Argon2id）后的秘钥和已配对的设备。不要把它复制到别的电脑或公开。
+文件里还保存着配对码、已设置的秘钥、派生（Argon2id）后的秘钥和已配对的设备。不要把它复制到别的电脑或公开。
 
 ## 常见问题
 

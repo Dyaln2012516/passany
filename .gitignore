@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 /target
+/target-win7
 /dist
 **/*.rs.bk
 .DS_Store

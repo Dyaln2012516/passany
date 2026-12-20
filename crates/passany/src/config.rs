@@ -16,10 +16,14 @@ pub struct Config {
     pub reverse_ring: bool,
     pub code: String,
     /// Optional secret a peer must prove when it pairs with our code.
+    ///
+    /// The UI restores this value after a restart. `secret_key` is still the
+    /// value used by the pairing protocol, so the plaintext never leaves this
+    /// process during a pairing attempt.
     pub secret: String,
     /// Argon2id key of the secret (hex), salted with our certificate
-    /// fingerprint. Only this is written to disk; a plain secret= line from an
-    /// older version is read once and migrated by the network thread.
+    /// fingerprint. This is the value used on the wire-facing side of the
+    /// pairing implementation.
     pub secret_key: String,
     pub manual: Vec<String>,
     pub trusted: Vec<([u8; 32], String)>,
@@ -146,6 +150,12 @@ impl Config {
             self.code,
             crate::i18n::normalize(&self.lang)
         );
+        if !self.secret.is_empty() {
+            // A LineEdit is single-line, but sanitize here as config can also
+            // be edited by callers outside the UI.
+            let secret = self.secret.replace(['\n', '\r'], " ");
+            text.push_str(&format!("secret={secret}\n"));
+        }
         if !self.secret_key.is_empty() {
             text.push_str(&format!("secret_key={}\n", self.secret_key));
         }
@@ -376,15 +386,17 @@ mod tests {
         let mut cfg = Config::load(&dir);
         assert!(cfg.migrate_code());
         assert!(passany_core::pairing::valid_code(&cfg.code));
+        cfg.secret = "pair secret".into();
         cfg.secret_key = "ab".repeat(32);
         cfg.save(&dir);
         let mut loaded = Config::load(&dir);
         assert!(!loaded.migrate_code(), "a valid code is kept");
         assert_eq!(loaded.code, cfg.code);
+        assert_eq!(loaded.secret, "pair secret");
         assert_eq!(loaded.secret_key, "ab".repeat(32));
-        assert!(!std::fs::read_to_string(dir.join("passany.conf"))
+        assert!(std::fs::read_to_string(dir.join("passany.conf"))
             .unwrap()
-            .contains("secret="));
+            .contains("secret_key="));
         assert_eq!(loaded.trusted.len(), 1);
         assert_eq!(loaded.manual, vec!["192.0.2.10:24800".to_string()]);
         let _ = fs::remove_dir_all(&dir);

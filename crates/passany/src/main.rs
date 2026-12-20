@@ -8,6 +8,7 @@ mod autostart;
 mod config;
 mod i18n;
 mod net;
+mod single_instance;
 mod transfers;
 
 use std::rc::Rc;
@@ -27,7 +28,30 @@ slint::include_modules!();
 
 fn main() {
     let dir = config::config_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        eprintln!(
+            "cannot create PassAny config directory {}: {error}",
+            dir.display()
+        );
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if passany_windows::activate_existing_window() {
+        return;
+    }
+    let _instance_lock = match single_instance::InstanceLock::acquire(&dir) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            let _ = single_instance::request_show(&dir);
+            #[cfg(target_os = "windows")]
+            passany_windows::activate_existing_window();
+            return;
+        }
+        Err(error) => {
+            eprintln!("cannot acquire the PassAny single-instance lock: {error}");
+            return;
+        }
+    };
     let mut cfg = Config::load(&dir);
     if cfg.migrate_code() {
         cfg.save(&dir);
@@ -204,30 +228,7 @@ fn main() {
     tray.on_show_window(move || {
         if let Some(w) = win.upgrade() {
             refresh_permissions(win.clone(), model_show.clone());
-            let _ = w.show();
-            #[cfg(target_os = "windows")]
-            {
-                use slint::winit_030::winit::platform::windows::WindowExtWindows;
-                use slint::winit_030::winit::raw_window_handle::{
-                    HasWindowHandle, RawWindowHandle,
-                };
-                use slint::winit_030::WinitWindowAccessor;
-                let mut hwnd = 0isize;
-                w.window().with_winit_window(|native| {
-                    native.set_skip_taskbar(true);
-                    if let Ok(handle) = native.window_handle() {
-                        if let RawWindowHandle::Win32(win) = handle.as_raw() {
-                            hwnd = win.hwnd.get();
-                            passany_windows::skip_taskbar(hwnd);
-                        }
-                    }
-                });
-                if hwnd == 0 {
-                    passany_windows::skip_taskbar_this_process();
-                }
-            }
-            #[cfg(target_os = "macos")]
-            passany_macos::activate_app();
+            show_window(&w);
         }
     });
     let tray_pause = tray.as_weak();
@@ -352,6 +353,19 @@ fn main() {
     refresh_permissions(ui.as_weak(), model.clone());
     ui.show().expect("show");
 
+    let show_timer = Timer::default();
+    {
+        let ui_show = ui.as_weak();
+        let dir_show = dir.clone();
+        show_timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            if single_instance::take_show_request(&dir_show) {
+                if let Some(ui) = ui_show.upgrade() {
+                    show_window(&ui);
+                }
+            }
+        });
+    }
+
     #[cfg(target_os = "windows")]
     let mut main_hwnd: isize = 0;
     {
@@ -467,7 +481,28 @@ fn main() {
     drop(pressure_timer);
     #[cfg(target_os = "windows")]
     drop(taskbar_timer);
+    drop(show_timer);
     drop(tray_timer);
+}
+
+fn show_window(ui: &MainWindow) {
+    let _ = ui.show();
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        ui.window().with_winit_window(|native| {
+            native.set_minimized(false);
+            native.focus_window();
+            #[cfg(target_os = "windows")]
+            {
+                use slint::winit_030::winit::platform::windows::WindowExtWindows;
+                native.set_skip_taskbar(true);
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    passany_windows::skip_taskbar_this_process();
+    #[cfg(target_os = "macos")]
+    passany_macos::activate_app();
 }
 
 fn passany_macos_dark() -> bool {

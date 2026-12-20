@@ -23,6 +23,10 @@ export struct Tile {
 export component MainWindow inherits Window {
     title: "PassAny";
     icon: @image-url("../assets/icon.png");
+    // Windows 7's DirectWrite implementation does not expose the newer font
+    // fallback interface used by Slint. Keep a CJK-capable Windows family as
+    // the primary font so Chinese labels remain renderable there.
+    default-font-family: "Microsoft YaHei";
     // Window chrome per OS, so the visible OUTER frame is golden on both:
     // 680x420 (min 560x346). Mac: 28px title bar. Windows: set in main.rs.
     in property <length> chrome-w: 0px;
@@ -45,6 +49,8 @@ export component MainWindow inherits Window {
     in-out property <string> enter-secret;
     in-out property <string> secret;
     in-out property <bool> code-visible: false;
+    in-out property <bool> secret-visible: false;
+    in-out property <bool> peer-secret-visible: false;
     in-out property <bool> copied: false;
     in-out property <string> screen-name;
     in-out property <bool> map-mods: true;
@@ -198,13 +204,33 @@ export component MainWindow inherits Window {
                 running: false;
                 triggered => { root.copied = false; self.running = false; }
             }
-            LineEdit {
+            secret-field := Rectangle {
                 height: root.row-h;
                 width: 168px;
-                placeholder-text: txt-secret-ph;
-                input-type: password;
-                text <=> root.secret;
-                edited(value) => { root.secret-changed(value); }
+                clip: true;
+                LineEdit {
+                    width: parent.width;
+                    height: parent.height;
+                    placeholder-text: txt-secret-ph;
+                    input-type: root.secret-visible ? InputType.text : InputType.password;
+                    text <=> root.secret;
+                    edited(value) => { root.secret-changed(value); }
+                }
+                secret-eye := TouchArea {
+                    x: parent.width - self.width;
+                    width: 32px;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => { root.secret-visible = !root.secret-visible; }
+                    Image {
+                        source: root.secret-visible ? @image-url("../assets/eye-off.svg") : @image-url("../assets/eye.svg");
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        opacity: secret-eye.has-hover ? 1.0 : 0.65;
+                    }
+                }
             }
         }
 
@@ -415,12 +441,32 @@ export component MainWindow inherits Window {
                 text <=> root.enter-code;
                 horizontal-stretch: 1;
             }
-            LineEdit {
+            peer-secret-field := Rectangle {
                 height: root.row-h;
-                placeholder-text: txt-peer-secret-ph;
-                input-type: password;
-                text <=> root.enter-secret;
                 horizontal-stretch: 1;
+                clip: true;
+                LineEdit {
+                    width: parent.width;
+                    height: parent.height;
+                    placeholder-text: txt-peer-secret-ph;
+                    input-type: root.peer-secret-visible ? InputType.text : InputType.password;
+                    text <=> root.enter-secret;
+                }
+                peer-secret-eye := TouchArea {
+                    x: parent.width - self.width;
+                    width: 32px;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => { root.peer-secret-visible = !root.peer-secret-visible; }
+                    Image {
+                        source: root.peer-secret-visible ? @image-url("../assets/eye-off.svg") : @image-url("../assets/eye.svg");
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        opacity: peer-secret-eye.has-hover ? 1.0 : 0.65;
+                    }
+                }
             }
             Button {
                 height: root.row-h;

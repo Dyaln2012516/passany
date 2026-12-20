@@ -43,8 +43,8 @@ PassAny is a software KVM. Push the pointer off the edge of one screen and it sh
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| Windows 10/11 | `PassAny-Setup-<ver>.exe` | Per-user install to `%LOCALAPPDATA%\Programs\PassAny`, shortcuts, start at sign-in, inbound firewall rule. |
-| Windows | `PassAny-<ver>-portable.zip` | Unzip and run. Settings stay in `passany-data` next to the exe; no registry, no firewall rule. |
+| Windows 7 SP1 or later (64-bit) | `PassAny-Setup-<ver>.exe` | Per-user install to `%LOCALAPPDATA%\Programs\PassAny`, shortcuts, start at sign-in, inbound firewall rule. |
+| Windows 7 SP1 or later (64-bit) | `PassAny-<ver>-portable.zip` | Unzip and run. Settings stay in `passany-data` next to the exe; no registry, no firewall rule. |
 | macOS 11+ | `PassAny-<ver>.dmg` | Drag PassAny into Applications. |
 
 Download the latest packages from the [latest release](https://github.com/Dyaln2012516/passany/releases/latest): `PassAny-<ver>.dmg` for macOS, `PassAny-Setup-<ver>.exe` for the Windows installer, and `PassAny-<ver>-portable.zip` for the Windows portable build. You can also build the packages yourself (see below).
@@ -66,7 +66,7 @@ PassAny needs **Accessibility** and **Input Monitoring** (System Settings → Pr
 
 - **Mutual TLS with pinned certificates.** Every install generates its own certificate. After pairing, each side pins the other's SHA-256 fingerprint; unknown certificates only get a short pairing-only session and are dropped after 20 s.
 - **SPAKE2 pairing.** The code and the optional secret never cross the wire. The exchange is bound to the TLS session, so it can't be replayed on another connection.
-- **Secret stored as an Argon2id key**, salted with the certificate fingerprint. No plaintext secret is written to disk.
+- **Pairing uses an Argon2id key**, salted with the certificate fingerprint. The local UI also stores the configured secret so it can restore the field after a restart.
 - **Rate limits.** After 5 failed attempts an address is locked out for 30 s, doubling up to an hour, plus a global cap of 20 failures per 10 minutes.
 - **LAN only, no server.** Discovery is mDNS (`_passany._udp.local`), traffic is QUIC on UDP 24800. Nothing leaves your network.
 
@@ -122,9 +122,9 @@ cargo test
 ```
 
 ```powershell
-# Windows (writes dist\windows\PassAny-Setup-<ver>.exe and the portable zip)
+# Windows (add -BumpPatch when publishing the next patch version)
 cargo test
-powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1 -BumpPatch
 ```
 
 `package.sh` signs the app with an Apple Development or Developer ID identity if your keychain has one (override with `PASSANY_SIGN_ID`), otherwise ad-hoc. A stable signature keeps the macOS permissions across updates.
@@ -158,7 +158,7 @@ Example:
 edge=laptop right desktop
 ```
 
-The file also holds the pairing code, the secret in derived (Argon2id) form, and the paired peers. Don't copy it to another machine or publish it.
+The file also holds the pairing code, the configured secret, its derived (Argon2id) form, and the paired peers. Don't copy it to another machine or publish it.
 
 ## Troubleshooting
 

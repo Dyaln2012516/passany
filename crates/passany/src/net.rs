@@ -121,11 +121,15 @@ pub async fn run(
     // dropped after PAIRING_WINDOW unless it pairs.
     node.set_pairing(true);
     let me = node.fingerprint();
-    // Migrate a plain secret= from older versions to an Argon2id key.
+    // Keep the user-entered secret for the UI, while deriving the Argon2id
+    // value used by the pairing protocol. Older configs may have a plaintext
+    // secret without a derived value, so derive it on first startup.
     if !config.secret.is_empty() {
-        config.secret_key = hex_bytes(&passany_core::pairing::secret_key(&config.secret, &me));
-        config.secret.clear();
-        config.save(&config_dir);
+        let key = hex_bytes(&passany_core::pairing::secret_key(&config.secret, &me));
+        if config.secret_key != key {
+            config.secret_key = key;
+            config.save(&config_dir);
+        }
     }
     let mut pair = PairState::default();
     let mut seen: HashMap<[u8; 32], SocketAddr> = config.last_addr.iter().copied().collect();
@@ -221,8 +225,8 @@ pub async fn run(
                     }
                 }
                 UiCmd::Secret(secret) => {
-                    config.secret_key = hex_bytes(&passany_core::pairing::secret_key(&secret, &node.fingerprint()));
-                    config.secret.clear();
+                    config.secret = secret;
+                    config.secret_key = hex_bytes(&passany_core::pairing::secret_key(&config.secret, &node.fingerprint()));
                     config.save(&config_dir);
                 }
                 UiCmd::CopyCode => {
@@ -2065,7 +2069,7 @@ mod tests {
         }
         let saved = std::fs::read_to_string(dir_b.join("passany.conf")).unwrap();
         assert!(!saved.contains("trust="), "nothing pinned");
-        assert!(saved.contains("secret_key=") && !saved.contains("secret=pw"));
+        assert!(saved.contains("secret_key=") && saved.contains("secret=pw"));
         let _ = std::fs::remove_dir_all(&dir_b);
     }
 }
