@@ -25,6 +25,15 @@ use crate::{
 #[derive(Debug)]
 pub struct UdpSocketState {
     last_send_error: Mutex<Instant>,
+    /// Whether the Winsock provider accepts IPv4 ECN socket options and
+    /// control messages. Windows 7 providers may reject these options.
+    ecn_v4_supported: bool,
+    /// Whether the Winsock provider accepts IPv6 ECN socket options and
+    /// control messages. Windows 7 providers may reject these options.
+    ecn_v6_supported: bool,
+    /// WSARecvMsg belongs to the Winsock provider serving this socket. Resolve
+    /// it for this socket instead of reusing a pointer from a probe socket.
+    wsa_recvmsg: WinSock::LPFN_WSARECVMSG,
 }
 
 impl UdpSocketState {
@@ -61,12 +70,16 @@ impl UdpSocketState {
         let is_ipv4 = addr.as_socket_ipv4().is_some() || !v6only;
 
         // We don't support old versions of Windows that do not enable access to `WSARecvMsg()`
-        if WSARECVMSG_PTR.is_none() {
+        let wsa_recvmsg = resolve_wsa_recvmsg(&*socket.0);
+        if wsa_recvmsg.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "network stack does not support WSARecvMsg function",
             ));
         }
+
+        let mut ecn_v4_supported = true;
+        let mut ecn_v6_supported = true;
 
         if is_ipv4 {
             set_socket_option(
@@ -82,7 +95,7 @@ impl UdpSocketState {
                 WinSock::IP_PKTINFO,
                 OPTION_ON,
             )?;
-            set_ecn_option(
+            ecn_v4_supported = set_ecn_option(
                 &*socket.0,
                 WinSock::IPPROTO_IP,
                 WinSock::IP_RECVECN,
@@ -104,7 +117,7 @@ impl UdpSocketState {
                 OPTION_ON,
             )?;
 
-            set_ecn_option(
+            ecn_v6_supported = set_ecn_option(
                 &*socket.0,
                 WinSock::IPPROTO_IPV6,
                 WinSock::IPV6_RECVECN,
@@ -114,6 +127,9 @@ impl UdpSocketState {
         let now = Instant::now();
         Ok(Self {
             last_send_error: Mutex::new(now.checked_sub(2 * IO_ERROR_LOG_INTERVAL).unwrap_or(now)),
+            ecn_v4_supported,
+            ecn_v6_supported,
+            wsa_recvmsg,
         })
     }
 
@@ -151,7 +167,12 @@ impl UdpSocketState {
     /// If you would like to handle these errors yourself, use [`UdpSocketState::try_send`]
     /// instead.
     pub fn send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-        match send(socket, transmit) {
+        match send(
+            socket,
+            transmit,
+            self.ecn_v4_supported,
+            self.ecn_v6_supported,
+        ) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
             Err(e) => {
@@ -164,7 +185,12 @@ impl UdpSocketState {
 
     /// Sends a [`Transmit`] on the given socket without any additional error handling.
     pub fn try_send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-        send(socket, transmit)
+        send(
+            socket,
+            transmit,
+            self.ecn_v4_supported,
+            self.ecn_v6_supported,
+        )
     }
 
     pub fn recv(
@@ -173,7 +199,9 @@ impl UdpSocketState {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> io::Result<usize> {
-        let wsa_recvmsg_ptr = WSARECVMSG_PTR.expect("valid function pointer for WSARecvMsg");
+        let wsa_recvmsg_ptr = self
+            .wsa_recvmsg
+            .expect("valid function pointer for WSARecvMsg");
 
         // we cannot use [`socket2::MsgHdrMut`] as we do not have access to inner field which holds the WSAMSG
         let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
@@ -320,7 +348,12 @@ impl UdpSocketState {
     }
 }
 
-fn send(socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+fn send(
+    socket: UdpSockRef<'_>,
+    transmit: &Transmit<'_>,
+    ecn_v4_supported: bool,
+    ecn_v6_supported: bool,
+) -> io::Result<()> {
     // we cannot use [`socket2::sendmsg()`] and [`socket2::MsgHdr`] as we do not have access
     // to the inner field which holds the WSAMSG
     let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
@@ -374,15 +407,17 @@ fn send(socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         }
     }
 
-    // ECN is a C integer https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn
-    let ecn = transmit.ecn.map_or(0, |x| x as c_int);
     // True for IPv4 or IPv4-Mapped IPv6
     let is_ipv4 = transmit.destination.is_ipv4()
         || matches!(transmit.destination.ip(), IpAddr::V6(addr) if addr.to_ipv4_mapped().is_some());
-    if is_ipv4 {
-        encoder.push(WinSock::IPPROTO_IP, WinSock::IP_ECN, ecn);
-    } else {
-        encoder.push(WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN, ecn);
+    if (is_ipv4 && ecn_v4_supported) || (!is_ipv4 && ecn_v6_supported) {
+        // ECN is a C integer https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn
+        let ecn = transmit.ecn.map_or(0, |x| x as c_int);
+        if is_ipv4 {
+            encoder.push(WinSock::IPPROTO_IP, WinSock::IP_ECN, ecn);
+        } else {
+            encoder.push(WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN, ecn);
+        }
     }
 
     // Segment size is a u32 https://learn.microsoft.com/en-us/windows/win32/api/ws2tcpip/nf-ws2tcpip-wsasetudpsendmessagesize
@@ -441,7 +476,7 @@ fn set_socket_option(
 // WSAENOPROTOOPT or WSAEOPNOTSUPP for these receive options. A normal UDP
 // socket still works without ECN control messages, so keep the endpoint alive
 // and let quinn operate without that metadata.
-fn set_ecn_option(socket: &impl AsRawSocket, level: i32, name: i32) -> io::Result<()> {
+fn set_ecn_option(socket: &impl AsRawSocket, level: i32, name: i32) -> io::Result<bool> {
     match set_socket_option(socket, level, name, OPTION_ON) {
         Err(e)
             if matches!(
@@ -451,9 +486,10 @@ fn set_ecn_option(socket: &impl AsRawSocket, level: i32, name: i32) -> io::Resul
             ) =>
         {
             debug!("quinn-udp: ECN receive option {name} is unavailable: {e}");
-            Ok(())
+            Ok(false)
         }
-        result => result,
+        Ok(()) => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
@@ -463,18 +499,9 @@ const CMSG_LEN: usize = 128;
 const OPTION_ON: u32 = 1;
 
 // FIXME this could use [`std::sync::OnceLock`] once the MSRV is bumped to 1.70 and upper
-static WSARECVMSG_PTR: Lazy<WinSock::LPFN_WSARECVMSG> = Lazy::new(|| {
-    let s = unsafe { WinSock::socket(WinSock::AF_INET as _, WinSock::SOCK_DGRAM as _, 0) };
-    if s == WinSock::INVALID_SOCKET {
-        debug!(
-            "ignoring WSARecvMsg function pointer due to socket creation error: {}",
-            io::Error::last_os_error()
-        );
-        return None;
-    }
-
-    // Detect if OS expose WSARecvMsg API based on
-    // https://github.com/Azure/mio-uds-windows/blob/a3c97df82018086add96d8821edb4aa85ec1b42b/src/stdnet/ext.rs#L601
+fn resolve_wsa_recvmsg(socket: &impl AsRawSocket) -> WinSock::LPFN_WSARECVMSG {
+    // Detect if the socket's Winsock provider exposes WSARecvMsg. The
+    // extension pointer is provider-specific and must be resolved per socket.
     let guid = WinSock::WSAID_WSARECVMSG;
     let mut wsa_recvmsg_ptr = None;
     let mut len = 0;
@@ -482,7 +509,7 @@ static WSARECVMSG_PTR: Lazy<WinSock::LPFN_WSARECVMSG> = Lazy::new(|| {
     // Safety: Option handles the NULL pointer with a None value
     let rc = unsafe {
         WinSock::WSAIoctl(
-            s as _,
+            socket.as_raw_socket() as _,
             WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
             &guid as *const _ as *const _,
             mem::size_of_val(&guid) as u32,
@@ -504,12 +531,8 @@ static WSARECVMSG_PTR: Lazy<WinSock::LPFN_WSARECVMSG> = Lazy::new(|| {
         wsa_recvmsg_ptr = None;
     }
 
-    unsafe {
-        WinSock::closesocket(s);
-    }
-
     wsa_recvmsg_ptr
-});
+}
 
 static MAX_GSO_SEGMENTS: Lazy<usize> = Lazy::new(|| {
     let socket = match std::net::UdpSocket::bind("[::]:0")
