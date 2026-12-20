@@ -1225,6 +1225,33 @@ mod tests {
     }
 
     #[test]
+    fn three_device_saved_layout_keeps_leftward_motion_on_mac() {
+        let mut win = Control::new("DESKTOP-V5N9FSI", OsKind::Windows);
+        win.set_local_screens(vec![screen(0, 2560, 1440)]);
+        win.devices.push(peer("passany", OsKind::Mac, 1728, 1117));
+        win.devices
+            .push(peer("MS-YUJSKIIPJHEW", OsKind::Windows, 1920, 1080));
+        win.layout = vec![
+            ("DESKTOP-V5N9FSI".into(), 380.05872, 224.0),
+            ("passany".into(), 208.05873, 224.0),
+        ];
+
+        let enter = win.on_motion(0.0, 720.0);
+        assert!(matches!(win.mode, Mode::Driving(ref name) if name == "passany"));
+        assert!(enter
+            .iter()
+            .any(|a| matches!(a, Action::Send(name, Msg::Mouse(_)) if name == "passany")));
+
+        // Continue left across the entire Mac screen. The saved arrangement
+        // has no device on that side, so the cursor must remain there.
+        win.crossed_at = None;
+        for _ in 0..20 {
+            win.on_pointer(0.0, 720.0, Some((-100.0, 0.0)));
+        }
+        assert!(matches!(win.mode, Mode::Driving(ref name) if name == "passany"));
+    }
+
+    #[test]
     fn edge_needs_two_px_and_outward_motion() {
         let screens = vec![screen(0, 1920, 1080)];
         let hit = |x: f32, y: f32, d: Option<(f32, f32)>| leaving(&screens, x, y, d);
