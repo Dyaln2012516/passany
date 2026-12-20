@@ -60,13 +60,28 @@ fn main() {
     });
     let weak = ui.as_weak();
     ui.on_finish(move || {
+        let mut close = true;
         if let Some(ui) = weak.upgrade() {
             if ui.get_page() == 4 && ui.get_launch() && ui.get_error().is_empty() {
                 let exe = PathBuf::from(ui.get_install_dir().as_str()).join(EXE);
-                let _ = Command::new(exe).spawn();
+                let result = exe
+                    .parent()
+                    .map(|dir| Command::new(&exe).current_dir(dir).spawn())
+                    .unwrap_or_else(|| Command::new(&exe).spawn());
+                if let Err(error) = result {
+                    let message = if ui.get_zh() {
+                        format!("启动失败：{error}")
+                    } else {
+                        format!("Launch failed: {error}")
+                    };
+                    ui.set_error(message.into());
+                    close = false;
+                }
             }
         }
-        let _ = slint::quit_event_loop();
+        if close {
+            let _ = slint::quit_event_loop();
+        }
     });
     let weak = ui.as_weak();
     ui.on_install(move || {
@@ -264,10 +279,13 @@ mod sys {
         lang & 0x3ff == 0x04
     }
 
-    /// Stop only the copy running from this path (a dev build elsewhere keeps running).
-    pub fn stop(exe: &Path) {
-        let script = "Get-Process PassAny -EA SilentlyContinue | ? { $_.Path -eq $env:PA_EXE } | Stop-Process -Force; Start-Sleep -Milliseconds 300";
-        ps(script, &[("PA_EXE", &exe.display().to_string())]);
+    /// Stop every running copy before install or uninstall. PassAny uses a
+    /// process-wide single-instance mutex, so an older copy in another folder
+    /// would otherwise make the freshly installed copy exit immediately.
+    pub fn stop(_: &Path) {
+        let script =
+            "Get-Process PassAny -EA SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300";
+        ps(script, &[]);
     }
 
     pub fn shortcuts(exe: &Path, desktop: bool) -> Result<(), String> {
