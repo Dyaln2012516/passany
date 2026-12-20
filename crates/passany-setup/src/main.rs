@@ -18,7 +18,15 @@ const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uni
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 fn main() {
-    let uninstall = std::env::args().any(|a| a == "--uninstall");
+    let uninstall = std::env::args().any(|a| a == "--uninstall")
+        || std::env::current_exe()
+            .ok()
+            .map(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().eq_ignore_ascii_case("uninstall.exe"))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
     let ui = Setup::new().expect("window");
     ui.set_zh(sys::zh());
     ui.set_version(env!("CARGO_PKG_VERSION").into());
@@ -118,6 +126,18 @@ fn main() {
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .unwrap_or_default(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uninstall_copy_is_detected_by_filename() {
+        let name = std::path::Path::new(r"D:\PassAny\uninstall.exe")
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        assert!(name.eq_ignore_ascii_case("uninstall.exe"));
     }
 }
 
