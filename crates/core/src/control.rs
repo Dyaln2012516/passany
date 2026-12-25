@@ -58,6 +58,11 @@ pub struct Control {
     /// network state changes before the backend applies Capture(false), so
     /// discard that first batch instead of treating it as a local takeover.
     ignore_first_driven_motion: bool,
+    /// Accumulated Mac motion after the transition. Mac reports a per-sample
+    /// delta, while the absolute cursor location may still reflect a queued
+    /// remote relocation. Accumulating distance keeps the hand-off threshold
+    /// without trusting that absolute location.
+    driven_motion_px: f32,
     virt_screen: u8,
     virt_x: f32,
     virt_y: f32,
@@ -119,6 +124,7 @@ impl Control {
             park: (0.0, 0.0),
             anchor: (0.0, 0.0),
             ignore_first_driven_motion: false,
+            driven_motion_px: 0.0,
             virt_screen: 0,
             virt_x: 0.0,
             virt_y: 0.0,
@@ -387,6 +393,7 @@ impl Control {
         self.mode = Mode::Driven;
         if entering {
             self.ignore_first_driven_motion = true;
+            self.driven_motion_px = 0.0;
         }
         self.driven_screen = mouse.screen;
         self.buttons = mouse.buttons;
@@ -417,6 +424,7 @@ impl Control {
         self.mode = Mode::Driven;
         if entering {
             self.ignore_first_driven_motion = true;
+            self.driven_motion_px = 0.0;
         }
         self.in_pressed.set(ev.hid, ev.down);
         let mut actions = Vec::with_capacity(2);
@@ -436,6 +444,7 @@ impl Control {
         actions.push(Action::Apply(Apply::Capture(false)));
         self.mode = Mode::Local;
         self.ignore_first_driven_motion = false;
+        self.driven_motion_px = 0.0;
         actions
     }
 
@@ -447,6 +456,7 @@ impl Control {
         self.mode = Mode::Driven;
         if entering {
             self.ignore_first_driven_motion = true;
+            self.driven_motion_px = 0.0;
         }
         self.driven_screen = screen;
         let mut actions = Vec::with_capacity(3);
@@ -731,6 +741,7 @@ impl Control {
         self.buttons = 0;
         self.mode = Mode::Local;
         self.ignore_first_driven_motion = false;
+        self.driven_motion_px = 0.0;
         self.local_active = (self.local.clone(), self.driven_screen);
         actions.push(Action::Apply(Apply::Capture(false)));
         actions
@@ -741,16 +752,19 @@ impl Control {
             self.ignore_first_driven_motion = false;
             return Vec::new();
         }
-        // macOS can let an injected mouse event through the tap without its
-        // source marker. Track has already identified that event as a cursor
-        // relocation and reports zero motion. Do not hand the machine back for
-        // a zero-delta echo just because its absolute position is far from the
-        // previous remote anchor. Backends without a per-event delta retain
-        // the absolute-position fallback used by the Windows hook.
-        if self.os == OsKind::Mac
-            && delta.is_some_and(|(dx, dy)| dx.abs() < 0.01 && dy.abs() < 0.01)
-        {
-            return Vec::new();
+        // macOS reports a per-sample delta after Track has removed the cursor
+        // relocation caused by a remote post. Use that delta to decide whether
+        // a person moved locally. The absolute location can still be far from
+        // the remote anchor while a queued relocation event is being drained,
+        // so comparing x/y here hands control back to Windows spuriously.
+        if self.os == OsKind::Mac {
+            if let Some((dx, dy)) = delta {
+                self.driven_motion_px += dx.hypot(dy);
+                if self.driven_motion_px < 8.0 {
+                    return Vec::new();
+                }
+                return self.reclaim_local();
+            }
         }
         let (ax, ay) = self.anchor;
         if (x - ax).hypot(y - ay) < 8.0 {
@@ -1592,10 +1606,36 @@ mod tests {
         });
         // A marker-stripped CGEvent has already been classified as a cursor
         // relocation by Track, so its absolute location is not local motion.
-        assert!(ctl.on_pointer(960.0, 540.0, Some((2.0, 0.0))).is_empty());
+        assert!(ctl.on_pointer(960.0, 540.0, Some((0.0, 0.0))).is_empty());
         let actions = ctl.on_pointer(120.0, 80.0, Some((0.0, 0.0)));
         assert!(actions.is_empty());
         assert!(matches!(ctl.mode, Mode::Driven));
+    }
+
+    #[test]
+    fn driven_mac_uses_motion_delta_for_local_takeover() {
+        let mut ctl = Control::new("a", OsKind::Mac);
+        ctl.set_local_screens(vec![screen(0, 1920, 1080)]);
+        ctl.on_remote_mouse(&Mouse {
+            seq: 1,
+            screen: 0,
+            nx: 0.5,
+            ny: 0.5,
+            x: 960.0,
+            y: 540.0,
+            buttons: 0,
+            wheel: 0,
+            wheel_h: 0,
+        });
+        // The cursor location may still be the old local location, but a
+        // genuine local movement is represented by its per-sample delta.
+        assert!(ctl.on_pointer(120.0, 80.0, Some((0.0, 0.0))).is_empty());
+        assert!(ctl.on_pointer(120.0, 80.0, Some((4.0, 0.0))).is_empty());
+        let actions = ctl.on_pointer(120.0, 80.0, Some((4.0, 0.0)));
+        assert!(actions
+            .iter()
+            .any(|action| matches!(action, Action::Apply(Apply::Capture(false)))));
+        assert!(matches!(ctl.mode, Mode::Local));
     }
 
     #[test]
@@ -1641,7 +1681,7 @@ mod tests {
         assert!(ctl.on_pointer(100.0, 100.0, Some((4.0, 0.0))).is_empty());
         assert!(matches!(ctl.mode, Mode::Driven));
         // The next real local sample still hands control back.
-        let actions = ctl.on_pointer(100.0, 100.0, Some((4.0, 0.0)));
+        let actions = ctl.on_pointer(100.0, 100.0, Some((8.0, 0.0)));
         assert!(actions
             .iter()
             .any(|action| matches!(action, Action::Apply(Apply::Capture(false)))));

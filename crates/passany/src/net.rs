@@ -1049,6 +1049,15 @@ fn dispatch(
                 }
             }
             Action::Apply(ev) => {
+                #[cfg(target_os = "macos")]
+                if let Apply::Capture(on) = &ev {
+                    // The Mac event tap is independent of the backend apply
+                    // thread. Publish the desired capture state before the
+                    // command enters that queue so a transition cannot expose
+                    // one frame of local input or swallow the first remote
+                    // frame while the backend lock is busy.
+                    passany_macos::prepare_capture(*on);
+                }
                 let _ = apply_tx.send(ev);
             }
             Action::Highlight(name, screen) => {

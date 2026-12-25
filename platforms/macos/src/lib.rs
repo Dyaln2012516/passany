@@ -19,7 +19,7 @@ mod pasteboard;
 mod tray;
 
 #[cfg(target_os = "macos")]
-pub use input::{nics, open, open_permission_settings, permission_status, Host};
+pub use input::{nics, open, open_permission_settings, permission_status, prepare_capture, Host};
 #[cfg(target_os = "macos")]
 pub use tray::{
     activate_app, become_accessory, mark_tray_template, menu_bar_dark, set_tray_template,

@@ -29,6 +29,12 @@ use crate::keys::{hid_from_mac, mac_from_hid};
 use crate::pasteboard;
 
 static CAPTURE: AtomicBool = AtomicBool::new(false);
+/// State after the Capture command has actually run on the backend thread.
+/// CAPTURE is also updated when a command is queued so the event tap sees the
+/// new hand-off immediately. Keeping the two states separate preserves the
+/// transition side effects (hide/show and drag cleanup) when the command later
+/// reaches `apply`.
+static CAPTURE_APPLIED: AtomicBool = AtomicBool::new(false);
 /// Cursor is dissociated and hidden while this process is driving.
 static CURSOR_HELD: AtomicBool = AtomicBool::new(false);
 /// Follows the cursor so each hardware move yields its own motion (location
@@ -236,6 +242,13 @@ pub fn permission_status() -> (bool, String) {
     } else {
         (false, missing.join(" · "))
     }
+}
+
+/// Publish a capture transition before it waits behind backend work. The
+/// event tap runs independently from the apply thread and must make the same
+/// decision as the state machine during that short window.
+pub fn prepare_capture(on: bool) {
+    CAPTURE.store(on, Ordering::SeqCst);
 }
 
 pub fn open_permission_settings() {
@@ -1264,7 +1277,8 @@ impl Backend for Mac {
         autoreleasepool(|| {
             match ev {
                 Apply::Capture(on) => {
-                    let was = CAPTURE.swap(on, Ordering::SeqCst);
+                    let was = CAPTURE_APPLIED.swap(on, Ordering::SeqCst);
+                    CAPTURE.store(on, Ordering::SeqCst);
                     if on {
                         // A swallowed mouse-up while captured used to leave this set,
                         // and the next local session would pasteboard-thrash in the tap.
