@@ -307,7 +307,7 @@ fn run_tap(tx: Sender<LocalEv>) {
                     CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
                 ) {
                     reenable_tap();
-                    return Some(event.clone());
+                    return remote_event_result(kind, event);
                 }
                 if event.get_integer_value_field(
                     core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
@@ -322,18 +322,18 @@ fn run_tap(tx: Sender<LocalEv>) {
                     if let Some((code, down)) = event_key_state(kind, event) {
                         let _ = is_recent_remote_key(code, down, kind);
                     }
-                    return Some(event.clone());
+                    return remote_event_result(kind, event);
                 }
                 if let Some((code, down)) = event_key_state(kind, event) {
                     // Keep the key fallback tied to the same fresh remote
                     // activity marker. A stale record must never hide a real
                     // local key press that should take control back.
                     if remote_recent() && is_recent_remote_key(code, down, kind) {
-                        return Some(event.clone());
+                        return remote_event_result(kind, event);
                     }
                 }
                 if is_mouse_event(kind) && is_recent_remote_post(event.location(), kind) {
-                    return Some(event.clone());
+                    return remote_event_result(kind, event);
                 }
                 // Motion from position, not the delta field: the delta also
                 // carries every warp and posted move as an "echo".
@@ -375,12 +375,13 @@ fn run_tap(tx: Sender<LocalEv>) {
                 if CAPTURE.load(Ordering::Relaxed) {
                     if is_move(kind) {
                         pin_to_park(event.location());
-                    } else {
-                        // core-graphics 0.24 passes the original event on when the
-                        // callback returns None; a Null event is how a tap drops it.
-                        event.set_type(CGEventType::Null);
                     }
-                    None
+                    // core-graphics 0.24 passes the original event on when the
+                    // callback returns None. Replace every captured event with
+                    // Null so a local trackpad or mouse cannot move the cursor
+                    // while this Mac is driving a peer.
+                    event.set_type(CGEventType::Null);
+                    Some(event.clone())
                 } else {
                     Some(event.clone())
                 }
@@ -547,6 +548,21 @@ fn is_mouse_event(kind: CGEventType) -> bool {
                 | CGEventType::OtherMouseDown
                 | CGEventType::OtherMouseUp
         )
+}
+
+/// Return a remote echo to the system only while this Mac is being driven.
+/// When CAPTURE is set, the event was generated to park or cancel the local
+/// cursor and must be swallowed. core-graphics 0.24 treats None as the
+/// original event, so replace it with Null before returning.
+fn remote_event_result(kind: CGEventType, event: &CGEvent) -> Option<CGEvent> {
+    let result = event.clone();
+    if CAPTURE.load(Ordering::Relaxed) {
+        if is_move(kind) {
+            pin_to_park(event.location());
+        }
+        result.set_type(CGEventType::Null);
+    }
+    Some(result)
 }
 
 #[derive(Clone, Copy, Debug)]
