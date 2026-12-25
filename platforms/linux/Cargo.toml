@@ -12,7 +12,7 @@ authors.workspace = true
 publish.workspace = true
 description = "Linux Wayland and X11 backend for passany"
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 passany-core = { path = "../../crates/core", default-features = false }
 x11rb = { version = "0.13", features = ["randr", "xinput", "xtest", "xfixes"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "input_capture", "clipboard"] }

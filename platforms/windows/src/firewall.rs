@@ -48,7 +48,7 @@ pub fn rule_present() -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_or(false, |s| s.success())
+        .is_ok_and(|s| s.success())
 }
 
 pub fn permission_status() -> (bool, String) {

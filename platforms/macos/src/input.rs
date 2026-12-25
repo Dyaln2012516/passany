@@ -57,6 +57,16 @@ static TAP_LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static NEED_DRAG_REFRESH: AtomicBool = AtomicBool::new(false);
 /// Last remote Apply::Mouse / Key (ms). While fresh, poll skips pasteboard IPC under the backend lock.
 static REMOTE_ACTIVE_MS: AtomicI64 = AtomicI64::new(0);
+/// Mouse events posted by the apply thread.  Normally EVENT_SOURCE_USER_DATA
+/// carries PASSANY_MARK through the Session tap.  Some macOS input paths strip
+/// that field, though, and the resulting unmarked event would be interpreted
+/// as local input while we are in Mode::Driven.  Keep a short, typed position
+/// history as a fallback so those echoes cannot reclaim the cursor.
+static REMOTE_POSTS: std::sync::Mutex<Vec<RemotePost>> = std::sync::Mutex::new(Vec::new());
+/// Keyboard events posted by the apply thread.  Keystrokes have no position
+/// to use as a fallback, so match the exact key code, direction and event kind
+/// for a shorter window.
+static REMOTE_KEYS: std::sync::Mutex<Vec<RemoteKeyPost>> = std::sync::Mutex::new(Vec::new());
 /// Cached file paths while a local Finder drag is in progress.
 static DRAG_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 /// Click-count state for injected mouse downs/ups (macOS double/triple click).
@@ -303,6 +313,26 @@ fn run_tap(tx: Sender<LocalEv>) {
                     core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
                 ) == PASSANY_MARK
                 {
+                    // Consume the matching fallback entry too.  Otherwise a
+                    // normally tagged event would leave a stale position that
+                    // could hide a real local event at the same point.
+                    if is_mouse_event(kind) {
+                        let _ = is_recent_remote_post(event.location(), kind);
+                    }
+                    if let Some((code, down)) = event_key_state(kind, event) {
+                        let _ = is_recent_remote_key(code, down, kind);
+                    }
+                    return Some(event.clone());
+                }
+                if let Some((code, down)) = event_key_state(kind, event) {
+                    // Keep the key fallback tied to the same fresh remote
+                    // activity marker. A stale record must never hide a real
+                    // local key press that should take control back.
+                    if remote_recent() && is_recent_remote_key(code, down, kind) {
+                        return Some(event.clone());
+                    }
+                }
+                if is_mouse_event(kind) && is_recent_remote_post(event.location(), kind) {
                     return Some(event.clone());
                 }
                 // Motion from position, not the delta field: the delta also
@@ -506,6 +536,170 @@ fn is_move(kind: CGEventType) -> bool {
     )
 }
 
+fn is_mouse_event(kind: CGEventType) -> bool {
+    is_move(kind)
+        || matches!(
+            kind,
+            CGEventType::LeftMouseDown
+                | CGEventType::LeftMouseUp
+                | CGEventType::RightMouseDown
+                | CGEventType::RightMouseUp
+                | CGEventType::OtherMouseDown
+                | CGEventType::OtherMouseUp
+        )
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RemotePost {
+    x: f64,
+    y: f64,
+    kind: u8,
+    at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RemoteKeyPost {
+    code: u16,
+    down: bool,
+    kind: u8,
+    at: Instant,
+}
+
+// Keep this below a normal input frame.  A local event that arrives later is
+// allowed to reclaim the cursor promptly, while a posted event waiting in the
+// window-server queue still has time to reach the tap.
+const REMOTE_POST_TTL: Duration = Duration::from_millis(200);
+const REMOTE_POST_SLOP: f64 = 1.5;
+const REMOTE_KEY_TTL: Duration = Duration::from_millis(120);
+
+fn mouse_kind(kind: CGEventType) -> u8 {
+    match kind {
+        // The window server can expose a posted drag as MouseMoved at the tap.
+        // All motion events are equivalent for the fallback filter.
+        CGEventType::MouseMoved
+        | CGEventType::LeftMouseDragged
+        | CGEventType::RightMouseDragged
+        | CGEventType::OtherMouseDragged => 0,
+        CGEventType::LeftMouseDown => 1,
+        CGEventType::LeftMouseUp => 2,
+        CGEventType::RightMouseDown => 3,
+        CGEventType::RightMouseUp => 4,
+        CGEventType::OtherMouseDown => 5,
+        CGEventType::OtherMouseUp => 6,
+        _ => 255,
+    }
+}
+
+fn key_kind(kind: CGEventType) -> u8 {
+    match kind {
+        CGEventType::KeyDown => 0,
+        CGEventType::KeyUp => 1,
+        CGEventType::FlagsChanged => 2,
+        _ => 255,
+    }
+}
+
+fn event_key_state(kind: CGEventType, event: &CGEvent) -> Option<(u16, bool)> {
+    let code = event
+        .get_integer_value_field(core_graphics::event::EventField::KEYBOARD_EVENT_KEYCODE)
+        as u16;
+    let down = match kind {
+        CGEventType::KeyDown => true,
+        CGEventType::KeyUp => false,
+        CGEventType::FlagsChanged => crate::keys::mod_down(code, event.get_flags().bits())?,
+        _ => return None,
+    };
+    Some((code, down))
+}
+
+/// Pure lookup used by the tap fallback and unit tests.  Returning an index
+/// lets the caller consume exactly one posted event, even when several remote
+/// moves share a coordinate.
+fn find_recent_remote_post(
+    posts: &[RemotePost],
+    now: Instant,
+    kind: CGEventType,
+    location: CGPoint,
+) -> Option<usize> {
+    let wanted = mouse_kind(kind);
+    posts.iter().position(|post| {
+        post.kind == wanted
+            && now.saturating_duration_since(post.at) <= REMOTE_POST_TTL
+            && (location.x - post.x).abs() <= REMOTE_POST_SLOP
+            && (location.y - post.y).abs() <= REMOTE_POST_SLOP
+    })
+}
+
+fn remember_remote_post(x: f32, y: f32, kind: CGEventType) {
+    let Ok(mut posts) = REMOTE_POSTS.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    posts.retain(|post| now.saturating_duration_since(post.at) <= REMOTE_POST_TTL);
+    posts.push(RemotePost {
+        x: x as f64,
+        y: y as f64,
+        kind: mouse_kind(kind),
+        at: now,
+    });
+}
+
+fn is_recent_remote_post(location: CGPoint, kind: CGEventType) -> bool {
+    let Ok(mut posts) = REMOTE_POSTS.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    posts.retain(|post| now.saturating_duration_since(post.at) <= REMOTE_POST_TTL);
+    let Some(index) = find_recent_remote_post(&posts, now, kind, location) else {
+        return false;
+    };
+    posts.remove(index);
+    true
+}
+
+fn remember_remote_key(code: u16, down: bool, kind: CGEventType) {
+    let Ok(mut keys) = REMOTE_KEYS.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    keys.retain(|key| now.saturating_duration_since(key.at) <= REMOTE_KEY_TTL);
+    keys.push(RemoteKeyPost {
+        code,
+        down,
+        kind: key_kind(kind),
+        at: now,
+    });
+}
+
+fn find_recent_remote_key(
+    keys: &[RemoteKeyPost],
+    now: Instant,
+    code: u16,
+    down: bool,
+    kind: CGEventType,
+) -> Option<usize> {
+    let wanted = key_kind(kind);
+    keys.iter().position(|key| {
+        key.code == code
+            && key.down == down
+            && key.kind == wanted
+            && now.saturating_duration_since(key.at) <= REMOTE_KEY_TTL
+    })
+}
+
+fn is_recent_remote_key(code: u16, down: bool, kind: CGEventType) -> bool {
+    let Ok(mut keys) = REMOTE_KEYS.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    keys.retain(|key| now.saturating_duration_since(key.at) <= REMOTE_KEY_TTL);
+    let Some(index) = find_recent_remote_key(&keys, now, code, down, kind) else {
+        return false;
+    };
+    keys.remove(index);
+    true
+}
+
 fn install_exit_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| unsafe {
@@ -685,6 +879,10 @@ fn warp_cursor(x: f32, y: f32) {
     // Record the move before making it, so a sample racing the warp is read
     // against the right spot. Events we post ourselves carry PASSANY_MARK.
     relocate(x, y);
+    // A warp is delivered as a MouseMoved event on some macOS versions. Keep
+    // it in the same fallback history as posted mouse events in case the tap
+    // strips EVENT_SOURCE_USER_DATA from that event.
+    remember_remote_post(x, y, CGEventType::MouseMoved);
     let _ = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x as f64, y as f64));
 }
 
@@ -765,6 +963,11 @@ fn post_key(hid: u16, down: bool) {
     let Ok(event) = CGEvent::new_keyboard_event(source, code, down) else {
         return;
     };
+    let mut kind = if down {
+        CGEventType::KeyDown
+    } else {
+        CGEventType::KeyUp
+    };
     // Track remote modifiers ourselves and stamp them on every key, so Cmd+C
     // arrives as Cmd+C whatever the HID system state thinks.
     let mut flags = REMOTE_FLAGS.load(Ordering::Relaxed);
@@ -783,9 +986,11 @@ fn post_key(hid: u16, down: bool) {
         flags = (flags & 0xffff) | generic;
         REMOTE_FLAGS.store(flags, Ordering::Relaxed);
         event.set_type(CGEventType::FlagsChanged);
+        kind = CGEventType::FlagsChanged;
     }
     event.set_flags(CGEventFlags::from_bits_truncate(flags | 0x100));
     tag(&event);
+    remember_remote_key(code, down, kind);
     event.post(CGEventTapLocation::HID);
 }
 
@@ -893,6 +1098,7 @@ fn post_mouse(x: f32, y: f32, kind: CGEventType, button: CGMouseButton, button_n
     tag(&event);
     // The posted event moves the cursor: the next hardware sample is relative to x,y.
     relocate(x, y);
+    remember_remote_post(x, y, kind);
     event.post(CGEventTapLocation::HID);
 }
 
@@ -1204,7 +1410,13 @@ extern "C" {
 
 #[cfg(test)]
 mod tests {
-    use super::far_from_park;
+    use super::{
+        far_from_park, find_recent_remote_key, find_recent_remote_post, key_kind, RemoteKeyPost,
+        RemotePost, REMOTE_KEY_TTL, REMOTE_POST_TTL,
+    };
+    use core_graphics::event::CGEventType;
+    use core_graphics::geometry::CGPoint;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn repin_waits_for_a_long_drift() {
@@ -1214,5 +1426,156 @@ mod tests {
         assert!(far_from_park((1064.0, 558.0), (864, 558)));
         assert!(far_from_park((864.0, 300.0), (864, 558)));
         assert!(!far_from_park((0.0, 0.0), (i64::MIN, i64::MIN)));
+    }
+
+    #[test]
+    fn remote_post_match_requires_kind_and_short_position_window() {
+        let at = Instant::now();
+        let posts = [RemotePost {
+            x: 300.0,
+            y: 400.0,
+            kind: super::mouse_kind(CGEventType::LeftMouseDown),
+            at,
+        }];
+        assert_eq!(
+            find_recent_remote_post(
+                &posts,
+                at + Duration::from_millis(100),
+                CGEventType::LeftMouseDown,
+                CGPoint::new(301.0, 401.0),
+            ),
+            Some(0)
+        );
+        // A move at the same point must not consume a button-down record.
+        assert_eq!(
+            find_recent_remote_post(
+                &posts,
+                at + Duration::from_millis(100),
+                CGEventType::MouseMoved,
+                CGPoint::new(300.0, 400.0),
+            ),
+            None
+        );
+        assert_eq!(
+            find_recent_remote_post(
+                &posts,
+                at + Duration::from_millis(100),
+                CGEventType::LeftMouseUp,
+                CGPoint::new(300.0, 400.0),
+            ),
+            None
+        );
+        assert_eq!(
+            find_recent_remote_post(
+                &posts,
+                at + Duration::from_millis(100),
+                CGEventType::LeftMouseDown,
+                CGPoint::new(302.0, 400.0),
+            ),
+            None
+        );
+        let drag_posts = [RemotePost {
+            x: 300.0,
+            y: 400.0,
+            kind: super::mouse_kind(CGEventType::LeftMouseDragged),
+            at,
+        }];
+        assert_eq!(
+            find_recent_remote_post(
+                &drag_posts,
+                at + Duration::from_millis(100),
+                CGEventType::MouseMoved,
+                CGPoint::new(300.0, 400.0),
+            ),
+            Some(0)
+        );
+        // Once the window-server queue is older than the TTL, a local event is
+        // allowed to reclaim the cursor instead of being hidden forever.
+        assert_eq!(
+            find_recent_remote_post(
+                &posts,
+                at + REMOTE_POST_TTL + Duration::from_millis(1),
+                CGEventType::LeftMouseDown,
+                CGPoint::new(300.0, 400.0),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn remote_key_match_requires_exact_code_direction_kind_and_ttl() {
+        let at = Instant::now();
+        let keys = [RemoteKeyPost {
+            code: 0x00,
+            down: true,
+            kind: key_kind(CGEventType::KeyDown),
+            at,
+        }];
+        assert_eq!(
+            find_recent_remote_key(
+                &keys,
+                at + Duration::from_millis(50),
+                0x00,
+                true,
+                CGEventType::KeyDown,
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            find_recent_remote_key(
+                &keys,
+                at + Duration::from_millis(50),
+                0x01,
+                true,
+                CGEventType::KeyDown,
+            ),
+            None
+        );
+        let modifier_keys = [RemoteKeyPost {
+            code: 0x38,
+            down: true,
+            kind: key_kind(CGEventType::FlagsChanged),
+            at,
+        }];
+        assert_eq!(
+            find_recent_remote_key(
+                &modifier_keys,
+                at + Duration::from_millis(50),
+                0x38,
+                true,
+                CGEventType::FlagsChanged,
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            find_recent_remote_key(
+                &keys,
+                at + Duration::from_millis(50),
+                0x00,
+                false,
+                CGEventType::KeyDown,
+            ),
+            None
+        );
+        assert_eq!(
+            find_recent_remote_key(
+                &keys,
+                at + Duration::from_millis(50),
+                0x00,
+                true,
+                CGEventType::KeyUp,
+            ),
+            None
+        );
+        assert_eq!(
+            find_recent_remote_key(
+                &keys,
+                at + REMOTE_KEY_TTL + Duration::from_millis(1),
+                0x00,
+                true,
+                CGEventType::KeyDown,
+            ),
+            None
+        );
     }
 }

@@ -309,7 +309,7 @@ mod tests {
             new += captured_delta((x, 802), (0, 802)).0;
         }
         assert!(old < -24000.0);
-        assert!(new >= -19.0 && new <= 0.0, "{new}");
+        assert!((-19.0..=0.0).contains(&new), "{new}");
         // Then parked: 1279/1280/1281 around park is ±1.
         assert_eq!(captured_delta((1279, 720), (1280, 720)), (-1.0, 0.0));
         assert_eq!(captured_delta((1283, 721), (1280, 720)), (3.0, 1.0));

@@ -78,7 +78,9 @@ mod stub {
     pub fn become_accessory() {}
 
     pub fn mark_tray_template() {}
+    #[allow(dead_code)]
     pub fn set_tray_template(_on: bool) {}
+    #[allow(dead_code)]
     pub fn menu_bar_dark() -> bool {
         false
     }

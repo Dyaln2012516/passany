@@ -236,7 +236,12 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.datagram_send_buffer_size(512 * 1024);
     t.max_concurrent_uni_streams(64u32.into());
     t.max_concurrent_bidi_streams(8u32.into());
-    if let Ok(idle) = Duration::from_secs(4).try_into() {
+    // Wi-Fi roaming and Windows adapter handoff can pause packets for several
+    // seconds while the endpoint remains usable. Four seconds caused a live
+    // control session to be torn down during a short, recoverable pause. Keep
+    // the keep-alive at one second, but give the path enough time to recover
+    // before declaring the connection dead.
+    if let Ok(idle) = Duration::from_secs(15).try_into() {
         t.max_idle_timeout(Some(idle));
     }
     t.keep_alive_interval(Some(Duration::from_secs(1)));
@@ -464,6 +469,7 @@ mod tests {
         let (client, server) = pair(&a, &b).await;
 
         let mouse = Msg::Mouse(Mouse {
+            seq: 0,
             screen: 0,
             nx: 0.5,
             ny: 0.25,

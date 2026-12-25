@@ -5,7 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u8 = 3;
+/// Wire version 4 adds a monotonic sequence to unreliable mouse datagrams.
+pub const VERSION: u8 = 4;
 pub const PORT: u16 = 24800;
 pub const CHUNK: usize = 64 * 1024;
 
@@ -29,6 +30,9 @@ pub struct ScreenInfo {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Mouse {
+    /// Monotonic sender sequence for unreliable mouse datagrams. The receiver
+    /// drops an older packet that arrives after a newer one.
+    pub seq: u64,
     pub screen: u8,
     /// Horizontal position on the destination screen, 0.0–1.0.
     pub nx: f32,
@@ -182,9 +186,10 @@ mod proto_tests {
     use super::*;
 
     #[test]
-    fn version_is_three_and_mouse_side_hwheel_roundtrip() {
-        assert_eq!(VERSION, 3);
+    fn version_is_four_and_mouse_side_hwheel_roundtrip() {
+        assert_eq!(VERSION, 4);
         let mouse = Mouse {
+            seq: 42,
             screen: 1,
             nx: 0.25,
             ny: 0.75,
@@ -200,6 +205,7 @@ mod proto_tests {
         assert_eq!(bytes, bytes2);
         match decode(&bytes).expect("decode") {
             Msg::Mouse(got) => {
+                assert_eq!(got.seq, 42);
                 assert_eq!(got.buttons, 8 | 16);
                 assert_eq!(got.wheel, -120);
                 assert_eq!(got.wheel_h, 240);
@@ -213,6 +219,7 @@ mod proto_tests {
     fn encode_cached_throughput_excludes_process_startup() {
         for _ in 0..10_000 {
             let m = Msg::Mouse(Mouse {
+                seq: 1,
                 screen: 0,
                 nx: 0.5,
                 ny: 0.5,
@@ -229,6 +236,7 @@ mod proto_tests {
         let mut bytes = 0usize;
         for i in 0..n {
             let m = Msg::Mouse(Mouse {
+                seq: i as u64 + 1,
                 screen: 0,
                 nx: (i as f32) * 1e-6,
                 ny: 0.5,

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver as StdReceiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +39,11 @@ pub struct TileView {
 
 /// Set by the UI thread: schedules a refresh after publish changes the model.
 pub static UI_KICK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Sequence assigned to every locally-originated mouse datagram. QUIC
+/// DATAGRAM is intentionally unreliable and unordered, so the peer uses this
+/// value to discard an older coordinate that arrives after a newer one.
+static NEXT_MOUSE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct UiModel {
     pub status: String,
@@ -148,6 +154,7 @@ pub async fn run(
     let mut peers: HashMap<String, passany_core::Connection> = HashMap::new();
     let mut by_fp: HashMap<[u8; 32], String> = HashMap::new();
     let mut greeted: HashSet<usize> = HashSet::new();
+    let mut last_mouse_seq: HashMap<usize, u64> = HashMap::new();
     let mut dialing: HashMap<SocketAddr, Dial> = HashMap::new();
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::unbounded_channel::<PeerEvent>();
     let mut highlight_until: Option<(String, u8, Instant)> = None;
@@ -276,7 +283,8 @@ pub async fn run(
                         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
                         set_layout(&mut control, &mut config, &config_dir, items, stamp);
                         let msg = Msg::Layout { stamp, items: config.layout.clone() };
-                        for conn in peers.values().cloned() {
+                        for conn in peers.values() {
+                            let conn = conn.clone();
                             let msg = msg.clone();
                             tokio::spawn(async move { let _ = passany_core::send_msg(&conn, &msg).await; });
                         }
@@ -306,7 +314,7 @@ pub async fn run(
                     if let Msg::FileAccept { id } = &msg {
                         pending_offers.remove(id);
                     }
-                    on_peer(&mut control, &mut config, &config_dir, &node, conn, msg, &mut peers, &mut by_fp, &mut greeted, &apply_tx, &mut highlight_until, &mut pair, &mut pending_drops).await;
+                    on_peer(&mut control, &mut config, &config_dir, &node, conn, msg, &mut peers, &mut by_fp, &mut greeted, &apply_tx, &mut highlight_until, &mut pair, &mut pending_drops, &mut last_mouse_seq).await;
                 }
             },
             // Only take the attempt here. Awaiting the handshake inside select!
@@ -326,7 +334,7 @@ pub async fn run(
                 }
             }
             _ = tick.tick() => {
-                reap_dead(&mut control, &mut peers, &mut by_fp, &mut greeted, &apply_tx, &mut highlight_until);
+                reap_dead(&mut control, &mut peers, &mut by_fp, &mut greeted, &apply_tx, &mut highlight_until, &mut last_mouse_seq);
                 retry_offers(&mut pending_offers, &peers, &mut control, &mut pair);
                 if XFER_FAILED.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     pair.say_for("err-transfer", Duration::from_secs(10));
@@ -514,6 +522,7 @@ async fn on_peer(
     highlight: &mut Option<(String, u8, Instant)>,
     pair: &mut PairState,
     pending_drops: &mut HashMap<u64, (f32, f32)>,
+    last_mouse_seq: &mut HashMap<usize, u64>,
 ) {
     let Some(fp) = peer_fp(&conn) else {
         return;
@@ -558,6 +567,7 @@ async fn on_peer(
                     if prefer_new(&old, &conn, node.fingerprint(), fp) {
                         eprintln!("session: replacing old link to {known}");
                         greeted.remove(&old.stable_id());
+                        last_mouse_seq.remove(&old.stable_id());
                         old.close(0u32.into(), b"replaced");
                         // The old process is gone with whatever it was doing
                         // (driving us, being driven): reset, as for a dropped link.
@@ -669,6 +679,9 @@ async fn on_peer(
         }
         _ if !trusted => {}
         Msg::Mouse(mouse) => {
+            if !accept_mouse_seq(last_mouse_seq, conn.stable_id(), mouse.seq) {
+                return;
+            }
             let actions = control.on_remote_mouse(&mouse);
             dispatch(control, actions, peers, apply_tx, highlight);
         }
@@ -768,6 +781,7 @@ async fn on_peer(
                 }
                 if let Some(name) = by_fp.remove(&fp) {
                     peers.remove(&name);
+                    last_mouse_seq.remove(&conn.stable_id());
                     let actions = control.set_offline(&name);
                     dispatch(control, actions, peers, apply_tx, highlight);
                 }
@@ -971,9 +985,15 @@ fn deny(conn: &passany_core::Connection, reason: u8) {
 /// one. Relative deltas are summed so no step is lost while driving a peer;
 /// the latest absolute position wins. Buttons/keys/wheel stay in order at
 /// motion boundaries.
+const MAX_LOCAL_DRAIN: usize = 256;
+
 fn drain_local(rx: &mut UnboundedReceiver<LocalEv>, first: LocalEv) -> Vec<LocalEv> {
     let mut raw = vec![first];
-    while let Ok(ev) = rx.try_recv() {
+    // A high-polling-rate mouse can keep this channel non-empty forever. Do
+    // not let one select! branch monopolize the network task, otherwise peer
+    // traffic, keepalive bookkeeping, and reconnect checks stop being polled.
+    while raw.len() < MAX_LOCAL_DRAIN {
+        let Ok(ev) = rx.try_recv() else { break };
         raw.push(ev);
     }
     let mut out = Vec::with_capacity(raw.len());
@@ -1015,12 +1035,13 @@ fn dispatch(
 ) {
     for action in actions {
         match action {
-            Action::Send(name, msg) => {
+            Action::Send(name, mut msg) => {
                 if let Some(conn) = peers.get(&name) {
-                    if matches!(msg, Msg::Mouse(_)) {
+                    if let Msg::Mouse(mouse) = &mut msg {
+                        mouse.seq = NEXT_MOUSE_SEQ.fetch_add(1, Ordering::Relaxed);
                         // Absolute positions, so a dropped datagram is caught by
-                        // the next one. Sending here keeps the order of this loop
-                        // and skips a task spawn per move.
+                        // the next one. The sequence also lets the receiver
+                        // discard an older packet delivered after a newer one.
                         let _ = passany_core::send_dgram(conn, &msg);
                     } else {
                         send_ordered(conn, msg);
@@ -1036,6 +1057,22 @@ fn dispatch(
             }
         }
     }
+}
+
+fn accept_mouse_seq(last: &mut HashMap<usize, u64>, conn_id: usize, seq: u64) -> bool {
+    // Sequence zero is reserved for malformed or locally constructed test
+    // messages. Every production datagram is assigned a positive sequence in
+    // dispatch before it is sent.
+    if seq == 0 {
+        return false;
+    }
+    if let Some(previous) = last.get(&conn_id) {
+        if seq <= *previous {
+            return false;
+        }
+    }
+    last.insert(conn_id, seq);
+    true
 }
 
 /// How long an unpinned certificate may stay connected to try pairing.
@@ -1057,15 +1094,31 @@ fn spawn_link(
         // cancel a half-read stream and its message (a key, a click) was lost.
         let (rel_conn, rel_tx) = (conn.clone(), tx.clone());
         let mut reliable = tokio::spawn(async move {
-            while let Ok(msg) = passany_core::recv_msg(&rel_conn).await {
-                if rel_tx
-                    .send(PeerEvent::Incoming {
-                        conn: rel_conn.clone(),
-                        msg,
-                    })
-                    .is_err()
-                {
-                    break;
+            loop {
+                match passany_core::recv_msg(&rel_conn).await {
+                    Ok(msg) => {
+                        if rel_tx
+                            .send(PeerEvent::Incoming {
+                                conn: rel_conn.clone(),
+                                msg,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        // A malformed or truncated reliable stream should not
+                        // strand an otherwise healthy link. `recv_msg` handles
+                        // one stream at a time, so discard that stream and keep
+                        // accepting the next one. Only leave when QUIC reports
+                        // the connection itself has closed.
+                        if rel_conn.close_reason().is_some() {
+                            break;
+                        }
+                        eprintln!("reliable receive: {err}");
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
                 }
             }
         });
@@ -1083,7 +1136,15 @@ fn spawn_link(
                 msg = passany_core::recv_dgram(&conn) => {
                     match msg {
                         Ok(msg) => { if tx.send(PeerEvent::Incoming { conn: conn.clone(), msg }).is_err() { break; } }
-                        Err(_) => break,
+                        Err(err) => {
+                            // A bad or obsolete datagram is isolated to that
+                            // packet. Keep the reliable/control channel alive
+                            // unless QUIC itself has closed the connection.
+                            if conn.close_reason().is_some() {
+                                break;
+                            }
+                            eprintln!("datagram receive: {err}");
+                        }
                     }
                 }
                 _ = &mut reliable => break,
@@ -1212,6 +1273,7 @@ fn reap_dead(
     greeted: &mut HashSet<usize>,
     apply_tx: &std::sync::mpsc::Sender<Apply>,
     highlight: &mut Option<(String, u8, Instant)>,
+    last_mouse_seq: &mut HashMap<usize, u64>,
 ) {
     let dead: Vec<(String, usize)> = peers
         .iter()
@@ -1221,6 +1283,7 @@ fn reap_dead(
     for (name, id) in dead {
         peers.remove(&name);
         greeted.remove(&id);
+        last_mouse_seq.remove(&id);
         by_fp.retain(|_, peer| peer != &name);
         let actions = control.set_offline(&name);
         dispatch(control, actions, peers, apply_tx, highlight);
@@ -1599,7 +1662,8 @@ fn rename_local(
         &mut PairState::default(),
         None,
     ));
-    for conn in peers.values().cloned() {
+    for conn in peers.values() {
+        let conn = conn.clone();
         let msg = hello.clone();
         tokio::spawn(async move {
             let _ = passany_core::send_msg(&conn, &msg).await;
@@ -1696,13 +1760,15 @@ mod tests {
     #[test]
     fn pairing_times_out_after_ten_seconds_with_the_right_text() {
         for (contacted, want) in [(false, "no-peer"), (true, "pair-timeout")] {
-            let mut pair = PairState::default();
-            pair.target = Some((
-                "abcdefgh".into(),
-                String::new(),
-                Instant::now() + PAIR_TIMEOUT,
-            ));
-            pair.contacted = contacted;
+            let mut pair = PairState {
+                target: Some((
+                    "abcdefgh".into(),
+                    String::new(),
+                    Instant::now() + PAIR_TIMEOUT,
+                )),
+                contacted,
+                ..Default::default()
+            };
             assert_eq!(PAIR_TIMEOUT, Duration::from_secs(10));
             pair.expire();
             assert!(pair.active(), "still pairing before the deadline");
@@ -2119,5 +2185,37 @@ mod drain_local_tests {
         let out = drain_local(&mut rx, mv(1.0, None));
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(matches!(out[0], LocalEv::Motion { x, delta: None, .. } if x == 7.0));
+    }
+
+    #[test]
+    fn local_drain_yields_after_a_large_motion_burst() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for x in 0..300 {
+            tx.send(mv(x as f32, Some((1.0, 0.0)))).unwrap();
+        }
+        let out = drain_local(&mut rx, mv(-1.0, Some((1.0, 0.0))));
+        assert_eq!(out.len(), 1, "consecutive motion should still coalesce");
+        assert!(
+            rx.try_recv().is_ok(),
+            "the bounded drain must leave work for select!"
+        );
+    }
+}
+
+#[cfg(test)]
+mod mouse_sequence_tests {
+    use super::accept_mouse_seq;
+    use std::collections::HashMap;
+
+    #[test]
+    fn accepts_only_strictly_new_positive_sequences_per_connection() {
+        let mut last = HashMap::new();
+        assert!(!accept_mouse_seq(&mut last, 7, 0));
+        assert!(accept_mouse_seq(&mut last, 7, 1));
+        assert!(!accept_mouse_seq(&mut last, 7, 1));
+        assert!(!accept_mouse_seq(&mut last, 7, 0));
+        assert!(accept_mouse_seq(&mut last, 7, 2));
+        assert!(!accept_mouse_seq(&mut last, 7, 1));
+        assert!(accept_mouse_seq(&mut last, 8, 1));
     }
 }

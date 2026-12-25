@@ -526,7 +526,7 @@ fn format_id(name: windows::core::PCWSTR) -> u16 {
 }
 
 fn get_bytes(data: &IDataObject, cf: u16, index: i32, limit: u64) -> Option<Vec<u8>> {
-    use windows::Win32::System::Com::{IStream, TYMED_ISTREAM};
+    use windows::Win32::System::Com::TYMED_ISTREAM;
     use windows::Win32::System::Memory::GlobalSize;
     let fmt = FORMATETC {
         cfFormat: cf,
@@ -539,7 +539,7 @@ fn get_bytes(data: &IDataObject, cf: u16, index: i32, limit: u64) -> Option<Vec<
         let mut medium = data.GetData(&fmt).ok()?;
         let mut out = Vec::new();
         if medium.tymed == TYMED_ISTREAM.0 as u32 {
-            if let Some(stream) = (*medium.u.pstm).as_ref().map(|s: &IStream| s.clone()) {
+            if let Some(stream) = (*medium.u.pstm).clone() {
                 let mut buf = vec![0u8; 1 << 20];
                 loop {
                     let mut n = 0u32;

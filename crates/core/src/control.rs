@@ -656,6 +656,7 @@ impl Control {
         actions.push(Action::Send(
             next.clone(),
             Msg::Mouse(Mouse {
+                seq: 0,
                 screen: dest.index,
                 nx,
                 ny,
@@ -818,6 +819,7 @@ impl Control {
         actions.push(Action::Send(
             next.clone(),
             Msg::Mouse(Mouse {
+                seq: 0,
                 screen: dest.index,
                 nx,
                 ny,
@@ -870,6 +872,7 @@ impl Control {
             self.buttons
         };
         Msg::Mouse(Mouse {
+            seq: 0,
             screen: self.virt_screen,
             nx: topology::normalize(self.virt_x, w),
             ny: topology::normalize(self.virt_y, h),
@@ -1439,6 +1442,7 @@ mod tests {
         let mut ctl = Control::new("a", OsKind::Windows);
         ctl.set_local_screens(vec![screen(0, 1920, 1080)]);
         let mouse = Mouse {
+            seq: 0,
             screen: 0,
             nx: 0.5,
             ny: 0.5,
@@ -1458,6 +1462,7 @@ mod tests {
 
         // Follow-up packets must not enqueue Capture(false) again.
         let actions = ctl.on_remote_mouse(&Mouse {
+            seq: 0,
             screen: 0,
             nx: 0.6,
             ny: 0.5,
@@ -1498,6 +1503,7 @@ mod tests {
             mods: 0,
         });
         ctl.on_remote_mouse(&Mouse {
+            seq: 0,
             screen: 0,
             nx: 0.5,
             ny: 0.5,
@@ -1524,6 +1530,7 @@ mod tests {
         )));
 
         ctl.on_remote_mouse(&Mouse {
+            seq: 0,
             screen: 0,
             nx: 0.5,
             ny: 0.5,
@@ -1567,6 +1574,7 @@ mod tests {
             screens: vec![screen(0, 1440, 900)],
         });
         win.on_remote_mouse(&Mouse {
+            seq: 0,
             screen: 0,
             nx: 0.5,
             ny: 0.5,

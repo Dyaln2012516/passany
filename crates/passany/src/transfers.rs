@@ -99,11 +99,11 @@ pub fn lines() -> Vec<String> {
             .iter()
             .map(|t| {
                 let done = t.done.load(Ordering::Relaxed);
-                let pct = if t.total == 0 {
-                    0
-                } else {
-                    (done * 100 / t.total).min(100)
-                };
+                let pct = done
+                    .saturating_mul(100)
+                    .checked_div(t.total)
+                    .unwrap_or(0)
+                    .min(100);
                 let (arrow, dir) = if t.outgoing {
                     ("↑", "→")
                 } else {
