@@ -54,6 +54,10 @@ pub struct Control {
     park: (f32, f32),
     /// Last point we placed on this machine while it was being driven.
     anchor: (f32, f32),
+    /// One local motion can already be queued when a peer takes control. The
+    /// network state changes before the backend applies Capture(false), so
+    /// discard that first batch instead of treating it as a local takeover.
+    ignore_first_driven_motion: bool,
     virt_screen: u8,
     virt_x: f32,
     virt_y: f32,
@@ -114,6 +118,7 @@ impl Control {
             paused: false,
             park: (0.0, 0.0),
             anchor: (0.0, 0.0),
+            ignore_first_driven_motion: false,
             virt_screen: 0,
             virt_x: 0.0,
             virt_y: 0.0,
@@ -305,7 +310,7 @@ impl Control {
     /// empty while captured, `x`/`y` are taken as `park + this packet`.
     pub fn on_pointer(&mut self, x: f32, y: f32, delta: Option<(f32, f32)>) -> Vec<Action> {
         match self.mode.clone() {
-            Mode::Driven => self.driven_motion(x, y),
+            Mode::Driven => self.driven_motion(x, y, delta),
             Mode::Local => self.motion_local(x, y, delta),
             Mode::Driving(peer) => {
                 let (dx, dy) = delta.unwrap_or((x - self.park.0, y - self.park.1));
@@ -380,6 +385,9 @@ impl Control {
         // that contended with injection and cleared park atomics for nothing.
         let entering = !matches!(self.mode, Mode::Driven);
         self.mode = Mode::Driven;
+        if entering {
+            self.ignore_first_driven_motion = true;
+        }
         self.driven_screen = mouse.screen;
         self.buttons = mouse.buttons;
         let mut actions = Vec::with_capacity(2);
@@ -407,6 +415,9 @@ impl Control {
         }
         let entering = !matches!(self.mode, Mode::Driven);
         self.mode = Mode::Driven;
+        if entering {
+            self.ignore_first_driven_motion = true;
+        }
         self.in_pressed.set(ev.hid, ev.down);
         let mut actions = Vec::with_capacity(2);
         if entering {
@@ -424,6 +435,7 @@ impl Control {
         let mut actions = self.release_in();
         actions.push(Action::Apply(Apply::Capture(false)));
         self.mode = Mode::Local;
+        self.ignore_first_driven_motion = false;
         actions
     }
 
@@ -433,6 +445,9 @@ impl Control {
         }
         let entering = !matches!(self.mode, Mode::Driven);
         self.mode = Mode::Driven;
+        if entering {
+            self.ignore_first_driven_motion = true;
+        }
         self.driven_screen = screen;
         let mut actions = Vec::with_capacity(3);
         if entering {
@@ -715,12 +730,28 @@ impl Control {
         let mut actions = self.release_in();
         self.buttons = 0;
         self.mode = Mode::Local;
+        self.ignore_first_driven_motion = false;
         self.local_active = (self.local.clone(), self.driven_screen);
         actions.push(Action::Apply(Apply::Capture(false)));
         actions
     }
 
-    fn driven_motion(&mut self, x: f32, y: f32) -> Vec<Action> {
+    fn driven_motion(&mut self, x: f32, y: f32, delta: Option<(f32, f32)>) -> Vec<Action> {
+        if self.ignore_first_driven_motion {
+            self.ignore_first_driven_motion = false;
+            return Vec::new();
+        }
+        // macOS can let an injected mouse event through the tap without its
+        // source marker. Track has already identified that event as a cursor
+        // relocation and reports zero motion. Do not hand the machine back for
+        // a zero-delta echo just because its absolute position is far from the
+        // previous remote anchor. Backends without a per-event delta retain
+        // the absolute-position fallback used by the Windows hook.
+        if self.os == OsKind::Mac
+            && delta.is_some_and(|(dx, dy)| dx.abs() < 0.01 && dy.abs() < 0.01)
+        {
+            return Vec::new();
+        }
         let (ax, ay) = self.anchor;
         if (x - ax).hypot(y - ay) < 8.0 {
             Vec::new()
@@ -1541,6 +1572,79 @@ mod tests {
             wheel_h: 0,
         });
         ctl.on_button(0, true);
+        assert!(matches!(ctl.mode, Mode::Local));
+    }
+
+    #[test]
+    fn driven_ignores_zero_delta_remote_echo_even_when_position_jumps() {
+        let mut ctl = Control::new("a", OsKind::Mac);
+        ctl.set_local_screens(vec![screen(0, 1920, 1080)]);
+        ctl.on_remote_mouse(&Mouse {
+            seq: 1,
+            screen: 0,
+            nx: 0.5,
+            ny: 0.5,
+            x: 960.0,
+            y: 540.0,
+            buttons: 0,
+            wheel: 0,
+            wheel_h: 0,
+        });
+        // A marker-stripped CGEvent has already been classified as a cursor
+        // relocation by Track, so its absolute location is not local motion.
+        assert!(ctl.on_pointer(960.0, 540.0, Some((2.0, 0.0))).is_empty());
+        let actions = ctl.on_pointer(120.0, 80.0, Some((0.0, 0.0)));
+        assert!(actions.is_empty());
+        assert!(matches!(ctl.mode, Mode::Driven));
+    }
+
+    #[test]
+    fn driven_windows_zero_delta_still_uses_absolute_reclaim_fallback() {
+        let mut ctl = Control::new("a", OsKind::Windows);
+        ctl.set_local_screens(vec![screen(0, 1920, 1080)]);
+        ctl.on_remote_mouse(&Mouse {
+            seq: 1,
+            screen: 0,
+            nx: 0.5,
+            ny: 0.5,
+            x: 960.0,
+            y: 540.0,
+            buttons: 0,
+            wheel: 0,
+            wheel_h: 0,
+        });
+        assert!(ctl.on_pointer(960.0, 540.0, Some((2.0, 0.0))).is_empty());
+        let actions = ctl.on_pointer(120.0, 80.0, Some((0.0, 0.0)));
+        assert!(actions
+            .iter()
+            .any(|action| matches!(action, Action::Apply(Apply::Capture(false)))));
+        assert!(matches!(ctl.mode, Mode::Local));
+    }
+
+    #[test]
+    fn driven_discards_the_transition_motion_then_allows_local_takeover() {
+        let mut ctl = Control::new("a", OsKind::Mac);
+        ctl.set_local_screens(vec![screen(0, 1920, 1080)]);
+        ctl.on_remote_mouse(&Mouse {
+            seq: 1,
+            screen: 0,
+            nx: 0.5,
+            ny: 0.5,
+            x: 960.0,
+            y: 540.0,
+            buttons: 0,
+            wheel: 0,
+            wheel_h: 0,
+        });
+        // This is a queued pre-transition sample and must not immediately
+        // return control to the local machine.
+        assert!(ctl.on_pointer(100.0, 100.0, Some((4.0, 0.0))).is_empty());
+        assert!(matches!(ctl.mode, Mode::Driven));
+        // The next real local sample still hands control back.
+        let actions = ctl.on_pointer(100.0, 100.0, Some((4.0, 0.0)));
+        assert!(actions
+            .iter()
+            .any(|action| matches!(action, Action::Apply(Apply::Capture(false)))));
         assert!(matches!(ctl.mode, Mode::Local));
     }
 
